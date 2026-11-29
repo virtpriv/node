@@ -103,10 +103,22 @@ hold stands in red with one line that says what vpn found, such as nightly
 updates switched off, no successful nightly update for two days or a firewall
 rule vpn did not set. **Check again** asks at once. **Details** shows every
 finding in full, with the file and the setting, and `/var/log/vpn.log` gets a
-line when a finding appears, changes or goes. The red lines and a stopped
-service put a red dot before System in the sidebar. A restart that waits for
-the night stands under the version. After Update Packages,
-"No updates for N days" stays until the next nightly update succeeds.
+line when a finding appears, changes or goes.
+
+**Put back** shows when what changed is one of vpn's own files or settings,
+such as the nightly timers switched off, fail2ban stopped or vpn's SSH
+settings file changed. It writes only vpn's own files and switches back on
+what was on after the install, then asks the machine again. A settings file
+that you or other software wrote is left as it is. Such a change stays a
+warning, and Details says where it is. When Put back writes vpn's SSH
+settings file, SSH password login is on afterwards, as after the install,
+because the changed file no longer says what you chose. Turn it off again if
+you had it off.
+
+The red lines and a stopped service put a red dot before System in the
+sidebar. A restart that waits for the night stands under the version. After
+Update Packages, "No updates for N days" stays until the next nightly update
+succeeds.
 
 vpn tells you about a promise only while it is open. The checks guard against
 mistakes and drift, not against someone with root, who can fool any check.

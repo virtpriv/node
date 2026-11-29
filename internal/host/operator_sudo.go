@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/virtpriv/node/internal/paths"
+	"github.com/virtpriv/node/internal/update/files"
 )
 
 // Authentication uses the owner's password. Credential caching remains host
@@ -30,17 +31,11 @@ func ConfigureOperatorSudo() error {
 
 func provisionOperatorSudo(path string, run func(string, ...string) (string, error), verify func() error) error {
 	dir := filepath.Dir(path)
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return fmt.Errorf("inspect sudoers directory: %w", err)
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || !ok || st.Uid != 0 || info.Mode().Perm()&0022 != 0 {
-		return errors.New("sudoers directory must be a root-owned directory without group or other write access")
+	if err := checkSudoersDir(dir); err != nil {
+		return err
 	}
 	if info, err := os.Lstat(path); err == nil {
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !info.Mode().IsRegular() || !ok || st.Uid != 0 || st.Gid != 0 || st.Nlink != 1 || info.Mode().Perm() != 0440 || info.Size() != int64(len(operatorSudoPolicy)) {
+		if !sudoRuleAsPublished(info) {
 			return fmt.Errorf("found %s with an owner, mode or size vpn does not give it. Inspect it before you continue the install", path)
 		}
 		data, err := os.ReadFile(path)
@@ -57,7 +52,40 @@ func provisionOperatorSudo(path string, run func(string, ...string) (string, err
 	if _, err := run("/usr/sbin/visudo", "-c"); err != nil {
 		return fmt.Errorf("existing sudo policy is invalid: %w", err)
 	}
-	file, err := os.CreateTemp(dir, ".vpn-sudo-*.tmp")
+	if err := publishOperatorSudo(path, run); err != nil {
+		return err
+	}
+	if err := verify(); err != nil {
+		return errors.Join(fmt.Errorf("owner sudo policy not confirmed: %w", err), os.Remove(path))
+	}
+	return files.Sync(dir)
+}
+
+func checkSudoersDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("inspect sudoers directory: %w", err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || !ok || st.Uid != 0 || info.Mode().Perm()&0022 != 0 {
+		return errors.New("sudoers directory must be a root-owned directory without group or other write access")
+	}
+	return nil
+}
+
+// sudoRuleAsPublished reports whether a file has the kind, owner, mode and
+// size vpn's sudo rule gets.
+func sudoRuleAsPublished(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return info.Mode().IsRegular() && ok && st.Uid == 0 && st.Gid == 0 && st.Nlink == 1 &&
+		info.Mode().Perm() == 0440 && info.Size() == int64(len(operatorSudoPolicy))
+}
+
+// publishOperatorSudo writes vpn's sudo rule beside path, has visudo check
+// it there and renames it over path. A rule visudo refuses leaves path as it
+// was.
+func publishOperatorSudo(path string, run func(string, ...string) (string, error)) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".vpn-sudo-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -82,18 +110,45 @@ func provisionOperatorSudo(path string, run func(string, ...string) (string, err
 	if _, err := run("/usr/sbin/visudo", "-cf", temp); err != nil {
 		return fmt.Errorf("validate owner sudo rule: %w", err)
 	}
-	if err := os.Rename(temp, path); err != nil {
-		return err
+	return os.Rename(temp, path)
+}
+
+// sudoRuleChanged reports whether vpn's sudo rule is missing or is not the
+// file the install publishes.
+func sudoRuleChanged(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
 	}
-	if err := verify(); err != nil {
-		return errors.Join(fmt.Errorf("owner sudo policy not confirmed: %w", err), os.Remove(path))
-	}
-	parent, err := os.Open(dir)
 	if err != nil {
+		return false, cannotRead("", fmt.Errorf("cannot read %s: %w", path, unwrapPath(err)))
+	}
+	if !sudoRuleAsPublished(info) {
+		return true, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, cannotRead("", fmt.Errorf("cannot read %s: %w", path, unwrapPath(err)))
+	}
+	return string(data) != operatorSudoPolicy, nil
+}
+
+// putBackOperatorSudo writes vpn's sudo rule over a changed or missing one,
+// for Put back. It differs from the install in two ways. It does not first
+// ask visudo about the files as they are, since the changed rule itself can
+// be what visudo refuses. And it leaves vpn's rule in place when sudo's
+// answer for the vpn account still fails after it, since that rule is the
+// one every install writes and taking it away could cost the owner the way
+// to root. Put back asks the fact again after it.
+func putBackOperatorSudo(path string, run func(string, ...string) (string, error)) error {
+	dir := filepath.Dir(path)
+	if err := checkSudoersDir(dir); err != nil {
 		return err
 	}
-	defer parent.Close()
-	return parent.Sync()
+	if err := publishOperatorSudo(path, run); err != nil {
+		return err
+	}
+	return files.Sync(dir)
 }
 
 // VerifyOperatorSudo inspects sudo's matched rules, including command defaults.

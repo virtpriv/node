@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/virtpriv/node/internal/api"
 	"github.com/virtpriv/node/internal/host"
@@ -81,5 +83,53 @@ func TestAJobsRecordSaysWhenNothingWasChanged(t *testing.T) {
 		if err != nil || r.State != api.JobFailed || r.NothingChanged != tc.want || r.Error != tc.err.Error() {
 			t.Fatalf("after %q the record holds %+v, %v", tc.err, r.Job, err)
 		}
+	}
+}
+
+// Steps that do not lean on one another are each tried: a failed one does
+// not end the rest. The record names each step while it runs, and each
+// step's own error comes back.
+func TestEachStepIsTriedAfterAFailedOne(t *testing.T) {
+	c := startedJob(t)
+	names := []string{"first", "second", "third"}
+	boom := errors.New("boom")
+	var ran []int
+	at := func(number int, result error) func(context.Context) error {
+		return func(context.Context) error {
+			ran = append(ran, number)
+			if r, err := c.s.read(c.r.ID); err != nil || !slices.Equal(r.Steps, names) || r.StepNumber != number {
+				t.Errorf("while step %d runs the record holds steps %q and number %d, %v", number, r.Steps, r.StepNumber, err)
+			}
+			return result
+		}
+	}
+	errs := c.each(
+		steps.Step{Name: names[0], Run: at(1, nil)},
+		steps.Step{Name: names[1], Run: at(2, boom)},
+		steps.Step{Name: names[2], Run: at(3, nil)})
+	if !slices.Equal(ran, []int{1, 2, 3}) || len(errs) != 3 || errs[0] != nil || errs[1] != boom || errs[2] != nil {
+		t.Fatalf("ran %v with %v, want every step tried and the second's own error", ran, errs)
+	}
+	if r, err := c.s.read(c.r.ID); err != nil || slices.ContainsFunc(r.StepEnds, time.Time.IsZero) {
+		t.Fatalf("the record holds the ends %v, %v", r.StepEnds, err)
+	}
+}
+
+// Put back takes the names of what to put back, from host's closed list. A
+// name outside it is refused when the job is asked for, before a record
+// exists.
+func TestPutBackIsAcceptedOnlyWithKnownSteps(t *testing.T) {
+	for _, params := range []string{``, `{}`, `{"steps":[]}`, `{"steps":["sh -c true"]}`, `{"steps":["timers"],"path":"/etc/shadow"}`} {
+		if _, _, _, err := Validate(api.KindPutBack, []byte(params)); err == nil {
+			t.Errorf("accepted %s", params)
+		}
+	}
+	// The step the TUI knows by name is one of host's.
+	if err := host.CheckPutBack([]string{api.PutBackSSHFile}); err != nil {
+		t.Fatal(err)
+	}
+	title, keep, rule, err := Validate(api.KindPutBack, []byte(`{"steps":["timers"]}`))
+	if err != nil || title == "" || rule != RuleAll || !strings.Contains(string(keep), "timers") {
+		t.Fatalf("%q, %s, %v, %v", title, keep, rule, err)
 	}
 }

@@ -39,7 +39,9 @@ type fakeAptMachine struct {
 	active  map[string]string   // their ActiveState, left out when missing
 	starts  map[string][]string // the services' commands, as systemctl show prints them
 	dropIns map[string]string   // the units' DropInPaths
+	machine []fakeTarget        // the machine's own sources, which apt lists when asked for them by name
 	reload  map[string]string   // their NeedDaemonReload, "no" when missing
+	unit    map[string]string   // their FragmentPath, Debian's own file when missing
 }
 
 type fakeTarget struct {
@@ -199,8 +201,13 @@ func (m *fakeAptMachine) run(name string, args ...string) (string, error) {
 		}
 		return strings.Join(append(append([]string{}, debianDumpDefaults...), m.dump...), "\n"), nil
 	case "apt-get":
+		targets := m.targets
+		// apt reads the machine's own sources when the command names them.
+		if slices.Contains(args, aptKeySourcesFile+"="+aptFileSources) && slices.Contains(args, aptKeySourcesFolder+"="+aptFolderSources) {
+			targets = m.machine
+		}
 		var b strings.Builder
-		for _, tg := range m.targets {
+		for _, tg := range targets {
 			fmt.Fprintf(&b, "MetaKey: x\nShortDesc: Packages\nRepo-URI: %s\nRelease: %s\n", tg.uri, tg.suite)
 			if tg.component != "" {
 				fmt.Fprintf(&b, "Component: %s\n", tg.component)
@@ -248,6 +255,9 @@ func (m *fakeAptMachine) run(name string, args ...string) (string, error) {
 				}
 				if p == "DropInPaths" {
 					lines = append(lines, "DropInPaths="+m.dropIns[a])
+				}
+				if p == "FragmentPath" {
+					lines = append(lines, "FragmentPath="+cmp.Or(m.unit[a], "/usr/lib/systemd/system/"+a))
 				}
 				if p == "NeedDaemonReload" {
 					lines = append(lines, "NeedDaemonReload="+cmp.Or(m.reload[a], "no"))
@@ -710,6 +720,7 @@ func (m *fakeAptMachine) afterTheSwitch() {
 	if err != nil {
 		m.t.Fatalf("apt was pointed at vpn's folder before vpn's sources were in it: %v", err)
 	}
+	m.machine = m.targets
 	m.targets = nil
 	_, rest, _ := strings.Cut(string(sources), "Components:")
 	line, _, _ := strings.Cut(rest, "\n")
@@ -747,6 +758,47 @@ func (m *fakeAptMachine) writer(failAt int, after func(path string)) func(string
 
 func (m *fakeAptMachine) stepNine(write func(string, []byte, os.FileMode) error) error {
 	return aptHost{root: m.root, run: m.run}.configureAptTor(write)
+}
+
+// apt reaches Debian through Tor only while it lists both of vpn's sources.
+// With vpn's sources file gone apt lists nothing, so nothing else is listed
+// either, and no fix arrives. The same holds for the security archive alone.
+func TestAptThroughTorNeedsBothOfVPNsSources(t *testing.T) {
+	m := stepNineMachine(t)
+	wantPassed(t, m.stepNine(m.writer(0, nil)))
+	h := aptHost{root: m.root, run: m.run}
+	wantPassed(t, h.verifyAptTor())
+	all := m.targets
+	m.targets = nil
+	wantRefused(t, h.verifyAptTor(), paths.AptSources)
+	m.targets = slices.DeleteFunc(slices.Clone(all), func(tg fakeTarget) bool { return strings.Contains(tg.uri, "debian-security") })
+	wantRefused(t, h.verifyAptTor(), aptDebianSecurity)
+}
+
+// Put back writes vpn's sources file again with the components of the
+// machine's own sources. apt reads vpn's folder by then, so it is asked for
+// the machine's sources by name. A machine whose own sources list nothing of
+// Debian's gets main.
+func TestPutBackWritesVPNsSourcesWithTheMachinesComponents(t *testing.T) {
+	m := stepNineMachine(t)
+	wantPassed(t, m.stepNine(m.writer(0, nil)))
+	h := aptHost{root: m.root, run: m.run}
+	installed, err := os.ReadFile(m.path(paths.AptSources))
+	if err != nil || !strings.Contains(string(installed), "Components: main non-free-firmware\n") {
+		t.Fatalf("the install wrote %q, %v", installed, err)
+	}
+	if err := os.RemoveAll(m.path(paths.AptSourcesDir)); err != nil {
+		t.Fatal(err)
+	}
+	wantPassed(t, h.putBackAptFile(m.writer(0, nil), ownFile{path: paths.AptSources}))
+	if back, err := os.ReadFile(m.path(paths.AptSources)); err != nil || string(back) != string(installed) {
+		t.Fatalf("the put back wrote %q, %v, want the install's own bytes", back, err)
+	}
+	m.machine = nil
+	wantPassed(t, h.putBackAptFile(m.writer(0, nil), ownFile{path: paths.AptSources}))
+	if back, _ := os.ReadFile(m.path(paths.AptSources)); !strings.Contains(string(back), "Components: main\n") {
+		t.Fatalf("with no Debian source of the machine's own the put back wrote %q", back)
+	}
 }
 
 func TestStepNineRefusesWithoutTorMethod(t *testing.T) {

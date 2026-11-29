@@ -78,6 +78,9 @@ type FactAnswer struct {
 	Stands bool
 	// Err is the answer as the install reports it, nil when it holds.
 	Err error
+	// PutBack is what Put back would do for it. Empty when it holds, and
+	// when no file or state of vpn's own is changed.
+	PutBack []Repair
 }
 
 // round is one asking of the list. It holds what several facts share.
@@ -90,7 +93,7 @@ type round struct {
 }
 
 func newRound(m Moment) *round {
-	return &round{moment: m, now: time.Now(), apt: sync.OnceValue(CheckAptBaseline),
+	return &round{moment: m, now: time.Now(), apt: sync.OnceValue(productionAptHost().baseline),
 		flag: sync.OnceValues(system.ReadRebootFlag)}
 }
 
@@ -285,12 +288,15 @@ type Watch struct {
 }
 
 // WatchFacts asks every fact side by side and reads the restart flag beside
-// them. It changes nothing on the machine.
+// them. Under a fact that does not hold it says what Put back would do. It
+// changes nothing on the machine.
 func WatchFacts(limit time.Duration) Watch {
 	r := newRound(AtWatch)
 	restart := make(chan Restart, 1)
 	go func() { restart <- readRestart(r) }()
-	return Watch{Facts: askSideBySide(facts, r, limit), Restart: <-restart}
+	answers := askSideBySide(facts, r, limit)
+	offerPutBack(repairs, answers, offerWait)
+	return Watch{Facts: answers, Restart: <-restart}
 }
 
 // readRestart reads the restart flag and, while it stands, when the nightly

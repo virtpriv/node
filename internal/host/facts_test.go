@@ -180,6 +180,45 @@ func TestAptUpdatesRefusesAUnitSystemdHasNotLoaded(t *testing.T) {
 	wantRefused(t, m.baseline().Updates, "apt-daily-upgrade.service")
 }
 
+// A whole unit file in another folder takes the place of Debian's and can
+// stop the job or move its time with no settings file beside it and no
+// reload asked, as a copy of the upgrade timer set to yearly did on a booted
+// VM. A masked unit is such a file too, and gets the one finding that says it
+// is switched off.
+func TestAptUpdatesRefusesAUnitFileThatReplacesDebians(t *testing.T) {
+	for _, unit := range []string{"apt-daily-upgrade.timer", "apt-daily.service"} {
+		m := newFakeApt(t)
+		m.debianImage()
+		m.unit = map[string]string{unit: "/etc/systemd/system/" + unit}
+		err := m.baseline().Updates
+		wantRefused(t, err, unit, "/etc/systemd/system/"+unit)
+		if _, ok := errors.AsType[shown](err); !ok {
+			t.Errorf("%s: no line for System", unit)
+		}
+	}
+	// A service file with another command is named by its file too.
+	m := newFakeApt(t)
+	m.debianImage()
+	m.unit = map[string]string{"apt-daily.service": "/etc/systemd/system/apt-daily.service"}
+	m.starts["apt-daily.service"] = []string{execStart("/bin/true", "/bin/true")}
+	wantRefused(t, m.baseline().Updates, "/etc/systemd/system/apt-daily.service")
+	for _, unit := range []string{"apt-daily.timer", "apt-daily-upgrade.service"} {
+		m := newFakeApt(t)
+		m.debianImage()
+		m.timers[unit] = "masked"
+		m.unit = map[string]string{unit: "/etc/systemd/system/" + unit}
+		err := m.baseline().Updates
+		wantRefused(t, err, unit)
+		// One finding and its fix are two paragraphs.
+		if n := strings.Count(err.Error(), "\n\n"); n != 1 {
+			t.Errorf("a masked %s has %d findings, want the one that says it is switched off:\n%v", unit, n, err)
+		}
+		if strings.Contains(err.Error(), "systemctl enable") {
+			t.Errorf("a masked %s is told to be switched on by a command that systemd refuses:\n%v", unit, err)
+		}
+	}
+}
+
 // vpn's SSH file as this release writes it gives the password setting to
 // compare sshd's answer with, so an owner who turned password login off sees
 // no warning. A changed or missing file does not hold.
