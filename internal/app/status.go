@@ -3,11 +3,10 @@ package app
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync"
 	"time"
 
-	"github.com/virtpriv/node/internal/paths"
+	"github.com/virtpriv/node/internal/api"
 	"github.com/virtpriv/node/internal/servicecontrol"
 	"github.com/virtpriv/node/internal/system"
 )
@@ -42,9 +41,14 @@ type StatusSnapshot struct {
 	Services map[string]Observation[bool]
 	Disk     Observation[system.DiskInfo]
 	Memory   Observation[system.MemInfo]
-	Reboot   Observation[system.RebootFlag]
-	Updates  Observation[system.SecurityUpdates]
-	Timers   Observation[[]system.AptTimer]
+	// Reboot is the restart flag, which every account can read. It shows
+	// the Reboot button and the waiting restart at once, also while vpnd
+	// gives no answer. Whether a restart is late is vpnd's to judge.
+	Reboot Observation[system.RebootFlag]
+	// Promises is vpnd's last answer on the facts behind vpn's promises. It
+	// is read apart from the rest, at its own pace, since it takes far
+	// longer.
+	Promises Observation[api.PromiseFacts]
 }
 
 // Retain combines failures with the last good values of the previous snapshot.
@@ -55,8 +59,15 @@ func (s StatusSnapshot) Retain(previous StatusSnapshot) StatusSnapshot {
 	s.Disk = retain(s.Disk, previous.Disk)
 	s.Memory = retain(s.Memory, previous.Memory)
 	s.Reboot = retain(s.Reboot, previous.Reboot)
-	s.Updates = retain(s.Updates, previous.Updates)
-	s.Timers = retain(s.Timers, previous.Timers)
+	// Collect does not ask the promise facts, so the answer in hand stays.
+	s.Promises = previous.Promises
+	return s
+}
+
+// WithPromises is the snapshot with a new read of the promise facts. A
+// failed read keeps the last answer with its time.
+func (s StatusSnapshot) WithPromises(next Observation[api.PromiseFacts]) StatusSnapshot {
+	s.Promises = retain(next, s.Promises)
 	return s
 }
 
@@ -65,8 +76,8 @@ type statusSources struct {
 	disk    func(context.Context, string) (system.DiskInfo, error)
 	memory  func() (system.MemInfo, error)
 	reboot  func() (system.RebootFlag, error)
-	updates func() (system.SecurityUpdates, error)
-	timers  func(context.Context) ([]system.AptTimer, error)
+	// promises asks vpnd, which reads the machine as root.
+	promises func(context.Context) (api.PromiseFacts, error)
 }
 
 // StatusCollector owns observation I/O for one terminal session. Scheduling
@@ -95,9 +106,10 @@ func NewStatusCollector() *StatusCollector {
 		service: readNodeService, disk: system.ReadDisk,
 		memory: system.ReadMemory,
 		reboot: system.ReadRebootFlag,
-		timers: system.ReadAptTimers,
-		updates: func() (system.SecurityUpdates, error) {
-			return system.ReadSecurityUpdates(paths.AptNightly)
+		promises: func(ctx context.Context) (api.PromiseFacts, error) {
+			var result api.PromiseFacts
+			err := api.Call(ctx, api.VerbReadPromiseFacts, nil, &result)
+			return result, err
 		},
 	}}
 }
@@ -139,77 +151,52 @@ func (c *StatusCollector) Collect() StatusSnapshot {
 	wg.Go(func() { s.Disk = observe(c.sources.disk(ctx, "/")) })
 	wg.Go(func() { s.Memory = observe(c.sources.memory()) })
 	wg.Go(func() { s.Reboot = observe(c.sources.reboot()) })
-	wg.Go(func() { s.Updates = observe(c.sources.updates()) })
-	wg.Go(func() { s.Timers = observe(c.sources.timers(ctx)) })
 	wg.Wait()
 	return s
 }
 
-// SecurityUpdatesState is how the System screen reports Debian's automatic
-// security updates.
-type SecurityUpdatesState int
+// promiseFactsTimeout is above the 90 seconds vpnd gives the read.
+const promiseFactsTimeout = 100 * time.Second
 
-const (
-	SecurityUpdatesCurrent SecurityUpdatesState = iota
-	SecurityUpdatesNotRunYet
-	SecurityUpdatesOverdue
-)
-
-// securityUpdatesWarnAfter allows for Debian's timing: apt-daily.timer fires
-// at 6:00 and 18:00 with up to 12 hours of random delay, and a run counts once
-// per calendar day, so two successful runs can be about 42 hours apart on a
-// healthy node.
-const securityUpdatesWarnAfter = 48 * time.Hour
-
-// SecurityUpdatesStatus judges the recorded runs at now. The time returned is
-// the last successful run, or the install of the settings when none has run
-// since.
-func SecurityUpdatesStatus(u system.SecurityUpdates, now time.Time) (SecurityUpdatesState, time.Time) {
-	// A provider image can hold stamps from before vpn's install. Only a run
-	// after vpn wrote its settings counts.
-	if u.LastRun.IsZero() || u.LastRun.Before(u.Configured) {
-		if now.Sub(u.Configured) > securityUpdatesWarnAfter {
-			return SecurityUpdatesOverdue, u.Configured
-		}
-		return SecurityUpdatesNotRunYet, u.Configured
+// Promises asks vpnd for every fact behind vpn's promises. An older vpnd
+// refuses the request, and one that does not answer fails it. Either way
+// the result is a failed read, which shows nothing it did not show before.
+func (c *StatusCollector) Promises() Observation[api.PromiseFacts] {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return Observation[api.PromiseFacts]{}
 	}
-	if now.Sub(u.LastRun) > securityUpdatesWarnAfter {
-		return SecurityUpdatesOverdue, u.LastRun
-	}
-	return SecurityUpdatesCurrent, u.LastRun
-}
-
-// rebootLateAfter is when a standing restart flag is late. The nightly run
-// restarts the machine right after it, and Debian's timer starts the run once
-// a day at 6:00 with up to an hour's random delay. So the longest normal wait
-// is about 25 hours, plus the run itself through Tor.
-const rebootLateAfter = 30 * time.Hour
-
-// RebootLate reports whether the flag has stood longer than a nightly run
-// should take to act on it.
-func RebootLate(f system.RebootFlag, now time.Time) bool {
-	return f.Required && now.Sub(f.Since) > rebootLateAfter
+	c.calls.Add(1)
+	c.mu.Unlock()
+	defer c.calls.Done()
+	ctx, cancel := context.WithTimeout(c.ctx, promiseFactsTimeout)
+	defer cancel()
+	return observe(c.sources.promises(ctx))
 }
 
 // SystemWarning reports whether the owner should look at System. That is
-// when no nightly run succeeded for 48 hours, a nightly timer is off or
-// stopped, a service stopped, or a restart is late. A restart
-// that waits for the next night leaves the owner nothing to do. Each reading
-// counts by its last known value, so a failed read keeps a warning it
-// showed, and one never read sets none.
-func (s StatusSnapshot) SystemWarning(now time.Time) bool {
-	if s.Updates.Known() {
-		if state, _ := SecurityUpdatesStatus(s.Updates.Value, now); state == SecurityUpdatesOverdue {
-			return true
-		}
-	}
-	if s.Timers.Known() && slices.ContainsFunc(s.Timers.Value, func(t system.AptTimer) bool { return t.State != system.AptTimerRunning }) {
-		return true
-	}
+// when a service stopped, or a fact behind a promise does not hold or cannot
+// be told. Each
+// reading counts by its last known value, so a failed read keeps a warning
+// it showed, and one never read sets none.
+func (s StatusSnapshot) SystemWarning() bool {
 	for _, o := range s.Services {
 		if o.Known() && !o.Value {
 			return true
 		}
 	}
-	return s.Reboot.Known() && RebootLate(s.Reboot.Value, now)
+	return len(PromiseWarnings(s.Promises.Value)) > 0
+}
+
+// PromiseWarnings are the facts that do not hold or cannot be told, in the
+// answer's order.
+func PromiseWarnings(p api.PromiseFacts) []api.PromiseFact {
+	var warnings []api.PromiseFact
+	for _, f := range p.Facts {
+		if f.Answer != api.FactHolds {
+			warnings = append(warnings, f)
+		}
+	}
+	return warnings
 }

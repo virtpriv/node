@@ -411,7 +411,7 @@ func (h aptHost) debianKeyFiles() (map[string]string, error) {
 	keys := map[string]string{}
 	data, err := os.ReadFile(h.path(debianKeyringMD5))
 	if err != nil {
-		return nil, fmt.Errorf("cannot read %s: %w", debianKeyringMD5, unwrapPath(err))
+		return nil, cannotRead("", fmt.Errorf("cannot read %s: %w", debianKeyringMD5, unwrapPath(err)))
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		sum, file, ok := strings.Cut(line, "  ")
@@ -421,7 +421,7 @@ func (h aptHost) debianKeyFiles() (map[string]string, error) {
 	}
 	data, err = os.ReadFile(h.path(dpkgStatus))
 	if err != nil {
-		return nil, fmt.Errorf("cannot read %s: %w", dpkgStatus, unwrapPath(err))
+		return nil, cannotRead("", fmt.Errorf("cannot read %s: %w", dpkgStatus, unwrapPath(err)))
 	}
 	for _, stanza := range strings.Split(string(data), "\n\n") {
 		if !strings.HasPrefix(stanza, "Package: "+debianKeyringName+"\n") {
@@ -444,12 +444,12 @@ func (h aptHost) debianKeyFiles() (map[string]string, error) {
 func (h aptHost) md5Of(file string) (string, error) {
 	fd, err := os.Open(h.path(file))
 	if err != nil {
-		return "", fmt.Errorf("cannot read %s: %w", file, unwrapPath(err))
+		return "", cannotRead("", fmt.Errorf("cannot read %s: %w", file, unwrapPath(err)))
 	}
 	defer fd.Close()
 	sum := md5.New()
 	if _, err := io.Copy(sum, fd); err != nil {
-		return "", fmt.Errorf("cannot read %s: %w", file, unwrapPath(err))
+		return "", cannotRead("", fmt.Errorf("cannot read %s: %w", file, unwrapPath(err)))
 	}
 	return hex.EncodeToString(sum.Sum(nil)), nil
 }
@@ -568,7 +568,7 @@ func (h aptHost) aptSourceEntries(places aptSourcePlaces) ([]aptSourceEntry, err
 	for _, file := range files {
 		data, err := os.ReadFile(h.path(file))
 		if err != nil {
-			return nil, fmt.Errorf("cannot read %s: %w", file, unwrapPath(err))
+			return nil, cannotRead("", fmt.Errorf("cannot read %s: %w", file, unwrapPath(err)))
 		}
 		if strings.HasSuffix(file, ".sources") {
 			entries = append(entries, deb822SourceEntries(file, string(data))...)
@@ -668,7 +668,7 @@ func (h aptHost) aptRegularFile(file string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("cannot read %s: %w", file, unwrapPath(err))
+		return false, cannotRead("", fmt.Errorf("cannot read %s: %w", file, unwrapPath(err)))
 	}
 	return fi.Mode().IsRegular(), nil
 }
@@ -684,7 +684,7 @@ func (h aptHost) aptFolderFiles(folder string, exts ...string) ([]string, error)
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("cannot read %s: %w", folder, unwrapPath(err))
+		return nil, cannotRead("", fmt.Errorf("cannot read %s: %w", folder, unwrapPath(err)))
 	}
 	var files []string
 	for _, e := range list {
@@ -809,7 +809,7 @@ func (h aptHost) aptSettings() (aptSettingFiles, error) {
 func (h aptHost) aptConfKeys(file string) (keys []string, include bool, err error) {
 	data, err := os.ReadFile(h.path(file))
 	if err != nil {
-		return nil, false, fmt.Errorf("cannot read %s: %w", file, unwrapPath(err))
+		return nil, false, cannotRead("", fmt.Errorf("cannot read %s: %w", file, unwrapPath(err)))
 	}
 	var stack []string
 	var buf strings.Builder
@@ -875,7 +875,7 @@ func (h aptHost) aptConfKeys(file string) (keys []string, include bool, err erro
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, false, fmt.Errorf("cannot read %s: %w", file, err)
+		return nil, false, cannotRead("", fmt.Errorf("cannot read %s: %w", file, err))
 	}
 	return keys, include, nil
 }
@@ -967,7 +967,7 @@ func (h aptHost) checkUpdates(settings aptSettingFiles) error {
 	// job before it. The job's own units have no install section, so they
 	// are never enabled, but a masked one never runs.
 	units := append(slices.Clone(system.AptTimers), debianAptJobUnits...)
-	states, err := h.run("systemctl", append([]string{"show", "--property=" + system.AptTimerProperties + ",ExecStart,DropInPaths"}, units...)...)
+	states, err := h.run("systemctl", append([]string{"show", "--property=" + system.AptTimerProperties + ",ExecStart,DropInPaths,NeedDaemonReload"}, units...)...)
 	if err != nil {
 		f.add("cannot read the nightly update timers: %v", err)
 	} else {
@@ -976,16 +976,20 @@ func (h aptHost) checkUpdates(settings aptSettingFiles) error {
 		for _, timer := range system.AptTimers {
 			switch state, err := system.JudgeAptTimer(parsed[timer]); {
 			case err != nil:
-				f.add("%v", err)
+				f.add("%v", cannotRead("systemctl", err))
 			case state == system.AptTimerOff:
-				f.add("found %s switched off, which stops the nightly updates", timer)
+				f.addLine("The nightly update timers are switched off.", "found %s switched off, which stops the nightly updates\n\nSwitch it on with:\n\nsudo systemctl enable --now %s", timer, timer)
 			case state == system.AptTimerStopped:
-				f.add("found %s stopped, which stops the nightly updates", timer)
+				f.addLine("The nightly update timers are stopped.", "found %s stopped, which stops the nightly updates\n\nStart it with:\n\nsudo systemctl enable --now %s", timer, timer)
 			}
 		}
+		const changed = "A file changes how the nightly update runs."
+		// named are the units whose start line finding names their files.
+		named := map[string]bool{}
 		for _, unit := range debianAptJobUnits {
 			if strings.HasPrefix(parsed[unit]["UnitFileState"], "masked") {
-				f.add("found %s switched off, which stops the nightly updates", unit)
+				f.addLine("The nightly update is switched off.", "found %s switched off, which stops the nightly updates", unit)
+				named[unit] = true
 				continue
 			}
 			if got := starts[unit]; !slices.Equal(got, []string{debianAptJobStart[unit]}) {
@@ -993,7 +997,28 @@ func (h aptHost) checkUpdates(settings aptSettingFiles) error {
 				if dropIns := parsed[unit]["DropInPaths"]; dropIns != "" {
 					where = "in " + strings.Join(strings.Fields(dropIns), " and ")
 				}
-				f.add("found %s set to start %q %s, where Debian's nightly job starts %q", unit, strings.Join(got, " and "), where, debianAptJobStart[unit])
+				f.addLine(changed, "found %s set to start %q %s, where Debian's nightly job starts %q", unit, strings.Join(got, " and "), where, debianAptJobStart[unit])
+				named[unit] = true
+			}
+		}
+		// A settings file made for one of the four units can stop the job
+		// or move its time while every answer above stays Debian's, with
+		// ExecCondition or OnCalendar. vpn does not judge what such a file
+		// holds. One systemd applies to every service or every timer is
+		// not counted. While systemd asks for a reload, after a unit file
+		// changed or a unit was switched on or off without one, its answer
+		// for a unit is not the unit's files.
+		for _, unit := range units {
+			if named[unit] {
+				continue
+			}
+			for _, file := range strings.Fields(parsed[unit]["DropInPaths"]) {
+				if folder := filepath.Base(filepath.Dir(file)); folder != "service.d" && folder != "timer.d" {
+					f.addLine(changed, "found %s, a settings file for %s that can stop or move the nightly updates", file, unit)
+				}
+			}
+			if parsed[unit]["NeedDaemonReload"] == "yes" {
+				f.addLine("The nightly update's units wait for a systemd reload.", "found systemd asking for a reload before it answers for %s, so its answer is not the unit's files\n\nReload it with:\n\nsudo systemctl daemon-reload", unit)
 			}
 		}
 	}
@@ -1018,8 +1043,8 @@ func (h aptHost) checkUpdates(settings aptSettingFiles) error {
 }
 
 // CheckNightlyValues is the fact "Debian's nightly job runs with vpn's
-// values", asked of apt's merged settings right after step 10 writes them and
-// when the install finishes. The start check reads the machine's files
+// values", asked of apt's merged settings once step 10 has written them. The
+// start check reads the machine's files
 // instead, since Debian's own 20auto-upgrades can hold "0" before step 10
 // writes vpn's file, which is read after it.
 func CheckNightlyValues() error {
@@ -1242,7 +1267,7 @@ func (h aptHost) configureAptTor(write func(string, []byte, os.FileMode) error) 
 }
 
 // CheckAptThroughTor is the fact "apt reaches Debian through Tor only",
-// step 9's own check, asked again when the install finishes.
+// step 9's own check.
 func CheckAptThroughTor() error {
 	return productionAptHost().verifyAptTor()
 }

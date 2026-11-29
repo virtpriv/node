@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"errors"
+
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 
@@ -161,7 +163,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 	case tea.ResumeMsg:
-		return m, requestStatusCmd
+		return m, tea.Batch(requestStatusCmd, requestPromisesCmd)
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case tea.PasteMsg:
@@ -252,6 +254,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case refreshStatusMsg:
 		cmd := m.admitStatus()
 		return m, cmd
+	case refreshPromisesMsg:
+		cmd := m.admitPromises()
+		return m, cmd
+	case promisesResultMsg:
+		cmd := m.completePromises(msg)
+		return m, cmd
+	case promisesTickMsg:
+		return m, tea.Batch(requestPromisesCmd, promisesTickCmd())
 	case openTabMsg:
 		if msg.Kind == tabSSHKeyDetail {
 			detail, ok := msg.Screen.(*SSHKeyDetailScreen)
@@ -362,7 +372,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sshKeyRemoveMsg:
 		return m.routeSSHResult(msg.owner, msg)
 	case sshPwAuthDoneMsg:
-		return m.routeSSHResult(msg.owner, msg)
+		// The switch rewrote vpn's SSH file, which the promise facts read.
+		m.invalidatePromises(errors.New("the SSH password setting may have changed"))
+		next, cmd := m.routeSSHResult(msg.owner, msg)
+		return next, tea.Batch(cmd, requestPromisesCmd)
 	case refreshSSHAuthMsg:
 		for _, tab := range m.tabs {
 			if screen, ok := tab.Screen.(*SSHPasswordAuthScreen); ok && sshAccessBusy(screen) {
@@ -400,7 +413,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) routeNodeUpdate(owner *NodeUpdateScreen, msg tea.Msg) (tea.Model, tea.Cmd) {
 	for _, tab := range m.tabs {
 		if tab.Screen == owner {
+			before := owner.status.Phase
 			_, cmd := owner.HandleMsg(msg)
+			// A finished Node Update changed the machine, and the next
+			// read of the promise facts is the new release's.
+			if owner.status.Phase == "complete" && before != "complete" {
+				m.invalidatePromises(errors.New("a Node Update may have changed host state"))
+				cmd = tea.Batch(cmd, requestPromisesCmd)
+			}
 			return m, cmd
 		}
 	}

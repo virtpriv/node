@@ -125,8 +125,10 @@ func TestRebootRejectsPredatingStatusAndRefreshesOpenView(t *testing.T) {
 		t.Fatal("pre-request read published")
 	}
 	fake.results <- done(app.JobCompleted, nil)
-	if statusUpdate(&m, resultCmd()) != nil {
-		t.Fatal("completion started overlapping status collector")
+	// The completion asks the promise facts again and starts no second
+	// status collector.
+	if statusUpdate(&m, resultCmd()) == nil || len(reader.calls) != 0 {
+		t.Fatal("completion started overlapping status collector, or asked no promise facts")
 	}
 	during.result <- app.StatusSnapshot{Reboot: freshStatus(system.RebootFlag{Required: true}), Services: map[string]app.Observation[bool]{"tor": freshStatus(true)}}
 	after, afterDone := startStatusCommand(t, statusUpdate(&m, <-duringDone), reader)

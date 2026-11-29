@@ -2,7 +2,8 @@
 // the answers it gives, and the TUI's client for them.
 //
 // A connection carries one request line and one answer line. Reads answer at
-// once. A change is a job: vpnd records it, starts it in its own systemd
+// once, except the read of the promise facts, which asks the machine about
+// every promise. A change is a job: vpnd records it, starts it in its own systemd
 // service and answers with its ID, and the client then reads the job's record
 // until it ends. Every request names the API number its client speaks. Once
 // a release carries a number, the API only grows within it: new requests,
@@ -26,11 +27,14 @@ const (
 // Requests. vpnd serves this fixed menu and nothing else. No request runs a
 // caller-supplied command or returns a caller-chosen file.
 const (
-	// Reads, answered at once, also while a job runs.
+	// Reads, answered also while a job runs.
 	VerbReadAccounts = "read-accounts"
 	VerbReadAccount  = "read-account"
 	VerbReadSSHAuth  = "read-ssh-auth"
 	VerbJobStatus    = "job-status"
+	// VerbReadPromiseFacts asks every fact behind vpn's promises to owners,
+	// for System. It can take over a minute and changes nothing.
+	VerbReadPromiseFacts = "read-promise-facts"
 
 	// VerbStartJob starts a change. The answer names the job.
 	VerbStartJob = "start-job"
@@ -199,4 +203,55 @@ type UpdateResumeParams struct {
 // SSH key, so callers treat an error as unavailable and refuse that action.
 type SSHAuthResult struct {
 	PasswordAuthEnabled bool `json:"password_auth_enabled"`
+}
+
+// PromiseFacts answers a read of every fact behind vpn's promises to owners.
+// Restart is what vpnd knows about a standing restart flag, which the TUI
+// reads itself.
+type PromiseFacts struct {
+	Facts   []PromiseFact `json:"facts"`
+	Restart Restart       `json:"restart"`
+}
+
+// PromiseFact is one fact. Line is System's line for an answer that is not
+// FactHolds. Details are the findings in full, each a paragraph, and empty
+// when the line says it all. Stands marks an answer vpn cannot tell that
+// asking again does not change until someone acts on the machine.
+type PromiseFact struct {
+	ID      string   `json:"id"`
+	Promise string   `json:"promise"`
+	Answer  string   `json:"answer"`
+	Line    string   `json:"line,omitempty"`
+	Details []string `json:"details,omitempty"`
+	Stands  bool     `json:"stands,omitempty"`
+}
+
+// A fact's answers. FactCannotTell is a question vpn could not ask or whose
+// answer it could not read.
+const (
+	FactHolds       = "holds"
+	FactDoesNotHold = "does-not-hold"
+	FactCannotTell  = "cannot-tell"
+)
+
+// The promises a fact stands for, in the order System shows them.
+const (
+	PromiseFixes   = "fixes"
+	PromiseSSH     = "ssh"
+	PromiseOnlySSH = "only-ssh"
+	PromiseWayIn   = "way-in"
+)
+
+// The facts System has a control of its own for: Update Packages and Reboot.
+const (
+	FactNightlyRan  = "nightly.ran"
+	FactRestartDone = "restart.done"
+)
+
+// Restart is set while the restart flag stands. Late is a flag the nightly
+// run should have acted on by now. Automatic is when that run starts next,
+// zero when unknown.
+type Restart struct {
+	Late      bool      `json:"late,omitempty"`
+	Automatic time.Time `json:"automatic,omitzero"`
 }

@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/virtpriv/node/internal/api"
 	"github.com/virtpriv/node/internal/app"
 	"github.com/virtpriv/node/internal/system"
 )
@@ -18,6 +19,21 @@ type statusReadCall struct {
 type controlledStatusReader struct {
 	calls chan statusReadCall
 	done  <-chan struct{}
+	// promises holds the answers of the reads of the promise facts, in
+	// order. A reader without it answers at once that vpnd gave none.
+	promises chan app.Observation[api.PromiseFacts]
+}
+
+func (r *controlledStatusReader) Promises() app.Observation[api.PromiseFacts] {
+	if r.promises == nil {
+		return app.Observation[api.PromiseFacts]{Err: errors.New("no answer")}
+	}
+	select {
+	case result := <-r.promises:
+		return result
+	case <-r.done:
+		return app.Observation[api.PromiseFacts]{}
+	}
 }
 
 func (r *controlledStatusReader) Collect() app.StatusSnapshot {

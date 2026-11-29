@@ -55,11 +55,13 @@ type ScreenContext struct {
 	sshAuthRevision uint64
 	State           *RuntimeState
 	Status          *statusSnapshot
-	HasTabs         bool   // Model sets it before calling View/HelpBindings
-	ContentFocused  bool   // true when content pane has focus (not tab bar, not sidebar)
-	Version         string // set once at construction
-	LatestVersion   string // updated by latestVersionMsg handler
-	LatestChecked   bool   // the release check has answered, found or not
+	// PromisesAsking is set while a read of the promise facts runs.
+	PromisesAsking bool
+	HasTabs        bool   // Model sets it before calling View/HelpBindings
+	ContentFocused bool   // true when content pane has focus (not tab bar, not sidebar)
+	Version        string // set once at construction
+	LatestVersion  string // updated by latestVersionMsg handler
+	LatestChecked  bool   // the release check has answered, found or not
 	// FolderReleases lists the versions whose files are all in the releases
 	// folder, newest first. FolderNotFolder reports a releases folder that is
 	// a link or a file, so it is not read.
@@ -141,6 +143,9 @@ type focusParentMsg struct{}
 // refreshStatusMsg tells Model to re-fetch node status.
 // statusResultMsg carries a completed observation and its request identity.
 type refreshStatusMsg struct{}
+
+// refreshPromisesMsg tells Model to ask vpnd for the promise facts again.
+type refreshPromisesMsg struct{}
 
 // ── Message emitters ────────────────────────────────────
 // Screens use these as tea.Cmd values. Each is a

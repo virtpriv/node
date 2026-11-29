@@ -13,28 +13,19 @@ import (
 	"github.com/virtpriv/node/internal/update/files"
 )
 
-// CheckTorSettings is the install check "Tor's settings are Debian's own".
-// It writes nothing. vpn uses Tor as Debian's package sets it up and writes
-// no torrc, so a torrc that already sets something is refused before the
-// install changes anything. A missing file passes, since the base packages
-// step installs Tor.
-func CheckTorSettings() error {
-	return torSettings(true)
-}
-
-// CheckTorSettingsInstalled is the same fact once Tor is installed, when a
-// missing file cannot be read as Debian's own.
-func CheckTorSettingsInstalled() error {
-	return torSettings(false)
-}
-
+// torSettings is the fact "Tor's settings are Debian's own". It writes
+// nothing. vpn uses Tor as Debian's package sets it up and writes no torrc,
+// so a torrc that already sets something is refused before the install
+// changes anything. A missing file passes only then, since the base packages
+// step installs Tor. Once Tor is installed, a missing file cannot be read as
+// Debian's own.
 func torSettings(missingPasses bool) error {
 	data, err := os.ReadFile(paths.Torrc)
 	if missingPasses && errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("cannot read %s: %w", paths.Torrc, err)
+		return cannotRead("", fmt.Errorf("cannot read %s: %w", paths.Torrc, err))
 	}
 	return torSettingsVerdict(string(data))
 }

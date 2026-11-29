@@ -7,8 +7,11 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/virtpriv/node/internal/paths"
 	"github.com/virtpriv/node/internal/sshkeys"
@@ -199,7 +202,7 @@ func ownerPasswordLogin(output string) (bool, error) {
 	case "no":
 		return password, nil
 	}
-	return false, errors.New("kbdinteractiveauthentication not present in sshd output")
+	return false, cannotRead("sshd", errors.New("kbdinteractiveauthentication not present in sshd output"))
 }
 
 func parsePasswordAuth(output string) (bool, error) {
@@ -210,13 +213,13 @@ func parsePasswordAuth(output string) (bool, error) {
 			continue
 		}
 		if found || len(fields) != 2 || (!strings.EqualFold(fields[1], "yes") && !strings.EqualFold(fields[1], "no")) {
-			return false, errors.New("invalid passwordauthentication in sshd output")
+			return false, cannotRead("sshd", errors.New("invalid passwordauthentication in sshd output"))
 		}
 		found = true
 		enabled = strings.EqualFold(fields[1], "yes")
 	}
 	if !found {
-		return false, errors.New("passwordauthentication not present in sshd output")
+		return false, cannotRead("sshd", errors.New("passwordauthentication not present in sshd output"))
 	}
 	return enabled, nil
 }
@@ -274,55 +277,59 @@ func CheckSSHLetsOwnerIn() error {
 
 // validateSSHPolicy asks sshd whether vpn's SSH settings hold.
 func validateSSHPolicy(passwordAuth string) (string, error) {
-	if _, err := askTool(questionTimeout, "sshd", "-t"); err != nil {
-		return err.Error(), err
-	}
-	if err := CheckSSHReadsVPNFirst(); err != nil {
-		return err.Error(), err
-	}
-	contexts, err := sshContexts()
+	err := askSSHPolicy(func(owner, root string) error { return verifySSHPolicy(passwordAuth, owner, root) })
 	if err != nil {
 		return err.Error(), err
-	}
-	for _, connection := range contexts {
-		owner, err := askTool(questionTimeout, "sshd", "-T", "-C", "user="+paths.AdminUser+","+connection)
-		if err != nil {
-			return err.Error(), err
-		}
-		root, err := askTool(questionTimeout, "sshd", "-T", "-C", "user=root,"+connection)
-		if err != nil {
-			return err.Error(), err
-		}
-		if err := verifySSHPolicy(passwordAuth, owner, root); err != nil {
-			return err.Error(), err
-		}
 	}
 	return "", nil
 }
 
+// askSSHPolicy asks sshd whether its files are valid and read vpn's own
+// first, then hands its answers in each login context to check.
+func askSSHPolicy(check func(owner, root string) error) error {
+	if _, err := askTool(questionTimeout, "sshd", "-t"); err != nil {
+		return refused("sshd refuses its settings files.", err)
+	}
+	if err := CheckSSHReadsVPNFirst(); err != nil {
+		return err
+	}
+	return eachSSHContext(check)
+}
+
 func verifySSHPolicy(passwordAuth, owner, root string) error {
-	enabled, err := parsePasswordAuth(owner)
+	enabled, err := verifySSHSettings(passwordAuth, owner, root)
 	if err != nil {
 		return err
 	}
+	return ownerWayIn(owner, enabled)
+}
+
+// verifySSHSettings checks the settings vpn's file sets, in sshd's answers
+// for the vpn account and for root. It reports whether the password logs the
+// vpn account in.
+func verifySSHSettings(passwordAuth, owner, root string) (bool, error) {
+	enabled, err := parsePasswordAuth(owner)
+	if err != nil {
+		return false, err
+	}
 	if enabled != (passwordAuth == "yes") {
-		return errors.New("effective owner password authentication conflicts with requested policy")
+		return false, errors.New("effective owner password authentication conflicts with requested policy")
 	}
 	// vpn turns both off for its account in every case, and the password
 	// switch covers neither.
 	if sshdValue(owner, "kbdinteractiveauthentication") != "no" {
-		return errors.New("sshd would turn on keyboard-interactive login for the vpn account, which vpn turns off")
+		return false, errors.New("sshd would turn on keyboard-interactive login for the vpn account, which vpn turns off")
 	}
 	if sshdValue(owner, "x11forwarding") != "no" {
-		return errors.New("sshd would forward X11 for the vpn account, which vpn turns off")
+		return false, errors.New("sshd would forward X11 for the vpn account, which vpn turns off")
 	}
 	if sshdValue(root, "permitrootlogin") != "no" {
-		return errors.New("effective SSH policy still permits root login")
+		return false, errors.New("effective SSH policy still permits root login")
 	}
 	if sshdValue(owner, "pubkeyauthentication") != "yes" {
-		return errors.New("sshd would turn off key login for the vpn account, which vpn turns on")
+		return false, errors.New("sshd would turn off key login for the vpn account, which vpn turns on")
 	}
-	return ownerWayIn(owner, enabled)
+	return enabled, nil
 }
 
 // ownerWayIn checks the settings of sshd's answer for the vpn account that
@@ -351,10 +358,10 @@ func ownerWayIn(owner string, password bool) error {
 			f.add("found %s %s in sshd's settings. vpn refuses any list of accounts in sshd's settings, since sshd's answer does not say whom it lets in. %s", list.name, strings.Join(names, " "), fix)
 		}
 	}
-	if len(f) == 0 {
+	if len(f.texts) == 0 {
 		return nil
 	}
-	return errors.New(strings.Join(f, "\n\n"))
+	return errors.New(strings.Join(f.texts, "\n\n"))
 }
 
 // sshdValue is the first value sshd -T prints for key, or "".
@@ -382,4 +389,142 @@ func sshdValues(output, key string) []string {
 func VerifyInitialOwnerSSH() error {
 	_, err := validateSSHPolicy("yes")
 	return err
+}
+
+// vpnSSHPasswordSetting reads the password setting from vpn's own SSH file,
+// which holds it only while the file is as this release writes it. A
+// release that changes buildHardeningDropIn's text must write the file again
+// on machines installed before it, or each of them shows the changed line.
+func vpnSSHPasswordSetting(file string) (string, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", shown{line: "vpn's SSH settings file is gone.",
+			err: fmt.Errorf("found no %s, the file that holds vpn's SSH settings", file)}
+	}
+	if err != nil {
+		return "", cannotRead("", fmt.Errorf("cannot read %s: %w", file, unwrapPath(err)))
+	}
+	for _, setting := range []string{"yes", "no"} {
+		if string(data) == buildHardeningDropIn(setting) {
+			return setting, nil
+		}
+	}
+	return "", shown{line: "vpn's SSH settings file was changed.",
+		err: fmt.Errorf("found %s changed, the file that holds vpn's SSH settings", file)}
+}
+
+// checkSSHKeepsVPNSettings is the fact "sshd keeps vpn's SSH settings" as
+// System asks it. sshd's answer is held against the password setting vpn's
+// own file holds, for a login from the machine itself, since vpnd has no
+// owner connection. The vpn account's way in is asked alone.
+func checkSSHKeepsVPNSettings() error {
+	setting, err := vpnSSHPasswordSetting(paths.SSHDDropIn)
+	if err != nil {
+		return err
+	}
+	return askSSHPolicy(func(owner, root string) error {
+		_, err := verifySSHSettings(setting, owner, root)
+		return err
+	})
+}
+
+// checkSSHOwnerWayIn is the fact "sshd lets the vpn account log in" as
+// System asks it, with the password login sshd itself answers.
+func checkSSHOwnerWayIn() error {
+	return eachSSHContext(func(owner, _ string) error {
+		password, err := parsePasswordAuth(owner)
+		if err != nil {
+			return err
+		}
+		return ownerWayIn(owner, password)
+	})
+}
+
+// eachSSHContext asks sshd for the vpn account and for root in each login
+// context and hands both answers to check.
+func eachSSHContext(check func(owner, root string) error) error {
+	contexts, err := sshContexts()
+	if err != nil {
+		return err
+	}
+	for _, connection := range contexts {
+		owner, err := askTool(questionTimeout, "sshd", "-T", "-C", "user="+paths.AdminUser+","+connection)
+		if err != nil {
+			return err
+		}
+		root, err := askTool(questionTimeout, "sshd", "-T", "-C", "user=root,"+connection)
+		if err != nil {
+			return err
+		}
+		if err := check(owner, root); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const sshdUnit = "ssh.service"
+
+// checkSSHLoaded is the fact "sshd has loaded its settings files as they
+// are". sshd answers every question above from its files, and reads them
+// only when it starts or reloads. While a file changed after that, vpn
+// cannot tell which settings the running sshd holds.
+func checkSSHLoaded() error {
+	out, err := askTool(questionTimeout, "systemctl", "show", "--timestamp=unix",
+		"--property=Id,ActiveState,ReloadResult,StateChangeTimestamp,ExecMainStartTimestamp", sshdUnit)
+	if err != nil {
+		return fmt.Errorf("cannot read when sshd loaded its settings: %w", err)
+	}
+	return sshLoaded(system.ParseUnitProperties(out)[sshdUnit], sshdMainConfig, filepath.Dir(paths.SSHDDropIn))
+}
+
+// sshLoaded compares the last change of sshd's main file and of each file
+// sshd reads in dir with the time sshd last loaded them. A file's change
+// time moves with its content, its name and its mode, and no program can
+// set it back. A file taken out of dir since the load is not seen.
+//
+// systemd moves a unit's StateChangeTimestamp at its start and at every
+// reload, a failed one too, and ReloadResult says whether the last reload
+// worked (systemd 257's source and a booted VM). After a failed reload only
+// the start counts. systemd prints whole seconds, so a file changed in the
+// second of the load counts as loaded. A stopped sshd reads its files when
+// it next starts.
+func sshLoaded(unit map[string]string, mainFile, dir string) error {
+	const cannot = "cannot read when sshd loaded its settings: "
+	state, ok := unit["ActiveState"]
+	if !ok {
+		return cannotRead("systemctl", errors.New(cannot+"systemd gave no state for "+sshdUnit))
+	}
+	if state != "active" {
+		return nil
+	}
+	property := "StateChangeTimestamp"
+	if unit["ReloadResult"] != "success" {
+		property = "ExecMainStartTimestamp"
+	}
+	seconds, err := strconv.ParseInt(strings.TrimPrefix(unit[property], "@"), 10, 64)
+	if err != nil || !strings.HasPrefix(unit[property], "@") {
+		return cannotRead("systemctl", fmt.Errorf(cannot+"systemd gave %q for %s", unit[property], property))
+	}
+	files := []string{mainFile}
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return cannotRead("", fmt.Errorf("cannot read %s: %w", dir, unwrapPath(err)))
+	}
+	for _, e := range entries {
+		if name := e.Name(); strings.HasSuffix(name, ".conf") && !strings.HasPrefix(name, ".") {
+			files = append(files, filepath.Join(dir, name))
+		}
+	}
+	for _, file := range files {
+		var st unix.Stat_t
+		if err := unix.Stat(file, &st); err != nil {
+			return cannotRead("", fmt.Errorf("cannot read %s: %w", file, err))
+		}
+		if changed, _ := st.Ctim.Unix(); changed > seconds {
+			return unread{stands: true, line: "sshd has not loaded its settings since they changed.",
+				err: fmt.Errorf("found %s changed after sshd last loaded its settings, so sshd may run with other settings than its files hold\n\nLoad them with:\n\nsudo systemctl reload ssh", file)}
+		}
+	}
+	return nil
 }

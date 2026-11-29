@@ -12,6 +12,15 @@ import (
 
 // ── Polling & version ────────────────────────────────────
 
+// promisesEvery is how often an open TUI asks vpnd for the promise facts
+// again. A read takes about 20 seconds of an emulated machine's two
+// processors, so it is not part of the minute's poll.
+const promisesEvery = 10 * time.Minute
+
+func promisesTickCmd() tea.Cmd {
+	return tea.Tick(promisesEvery, func(time.Time) tea.Msg { return promisesTickMsg{} })
+}
+
 func tickEveryCmd(d time.Duration) tea.Cmd {
 	return tea.Tick(d, func(t time.Time) tea.Msg {
 		return tickMsg(t)

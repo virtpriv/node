@@ -60,10 +60,11 @@ func (m *Model) completeReboot(msg rebootResultMsg) tea.Cmd {
 		logger.TUI("Reboot: %v", err)
 	}
 	m.invalidateHostStatus(errors.New("reboot request may have changed host state"))
-	return m.admitStatus()
+	return m.refreshAfterChange()
 }
 
-// applyRebootResult words a finished Reboot job under UX-012's freeze.
+// applyRebootResult words a finished Reboot job. An unknown outcome stays
+// unknown.
 func (s *SystemHomeScreen) applyRebootResult(u app.JobUpdate) {
 	switch u.Outcome {
 	case app.JobCompleted:

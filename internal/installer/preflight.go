@@ -50,16 +50,8 @@ const (
 	checkNameIOLogging = "sudo I/O logging is disabled"
 	checkNameDpkg      = "package system is healthy (dpkg --audit)"
 	checkNameUfw       = "ufw is installable"
-	checkNameSSHState  = "ssh daemon state is observable"
 	checkNameMemory    = "memory is at least 3.4 GB"
 	checkNameDisk      = "disk is at least 80 GB"
-	checkNameSources   = "software comes only from Debian"
-	checkNameUpdates   = "every package gets Debian's security updates"
-	checkNameAptProxy  = "apt uses no proxy"
-	checkNameJournal   = "system logs can be kept on disk"
-	checkNameTor       = "Tor's settings are Debian's own"
-	checkNameSSHOrder  = "sshd reads vpn's SSH settings first"
-	checkNameSSHOwner  = "sshd lets the vpn account log in"
 )
 
 // detectHardware is a variable so tests can stand in for the machine.
@@ -139,58 +131,23 @@ func runPreflightChecks() []PreflightResult {
 }
 
 // foundFacts are the start checks that ask a fact of a promise about the
-// machine as vpn finds it. The install's end asks them again.
-func foundFacts() []PreflightResult {
-	apt := host.CheckAptBaseline()
-	results := []PreflightResult{
-		{checkNameSources, apt.Sources},
-		{checkNameUpdates, apt.Updates},
-		{checkNameAptProxy, apt.Proxy},
-		{checkNameJournal, host.CheckJournalStorage()},
-		{checkNameTor, host.CheckTorSettings()},
-		{checkNameSSHOrder, host.CheckSSHReadsVPNFirst()},
-		{checkNameSSHOwner, host.CheckSSHLetsOwnerIn()},
-	}
-	_, obsErr := host.ObserveInitialSSHState()
-	return append(results, PreflightResult{checkNameSSHState, obsErr})
-}
-
-// The facts of what vpn's steps wrote. Each step asks its own right after
-// its write, and the install's end asks them all.
-const (
-	factNameOnlySSH       = "only SSH answers from outside the machine"
-	factNameFirewall      = "the firewall's rules are as the install set them"
-	factNameJail          = "fail2ban's SSH jail is on as vpn set it"
-	factNameJournalOnDisk = "system logs are kept on disk"
-	factNameAptTor        = "apt reaches Debian through Tor only"
-	factNameNightly       = "Debian's nightly job runs with vpn's values"
-	factNameSudo          = "the vpn account has sudo with its password"
-	factNameSSH           = "sshd keeps vpn's SSH settings"
-)
+// machine as vpn finds it. The install's end asks them again. The facts,
+// their names and their order are host's list.
+func foundFacts() []PreflightResult { return factResults(host.AskFacts(host.AtStart)) }
 
 // finishFacts asks every fact of the promises again, so a resumed install
-// that skipped recorded steps finishes only where every one holds. sshd's
-// order and the vpn account's way in are part of the last fact, so they are
-// not asked alone.
-func finishFacts() []PreflightResult {
-	apt := host.CheckAptBaseline()
-	_, obsErr := host.ObserveInitialSSHState()
-	return []PreflightResult{
-		{checkNameSources, apt.Sources},
-		{checkNameUpdates, apt.Updates},
-		{checkNameAptProxy, apt.Proxy},
-		{checkNameJournal, host.CheckJournalStorage()},
-		{checkNameTor, host.CheckTorSettingsInstalled()},
-		{checkNameSSHState, obsErr},
-		{factNameOnlySSH, host.CheckOnlySSHAnswers()},
-		{factNameFirewall, host.CheckFirewallRules()},
-		{factNameJail, host.CheckFail2banJail()},
-		{factNameJournalOnDisk, host.CheckJournalOnDisk()},
-		{factNameAptTor, host.CheckAptThroughTor()},
-		{factNameNightly, host.CheckNightlyValues()},
-		{factNameSudo, host.VerifyOperatorSudo()},
-		{factNameSSH, host.VerifyInitialOwnerSSH()},
+// that skipped recorded steps finishes only where every one holds. Each step
+// asks its own right after its write.
+func finishFacts() []PreflightResult { return factResults(host.AskFacts(host.AtEnd)) }
+
+// factResults is a moment's facts as the report shows them. The install
+// refuses a fact vpn cannot tell as one that does not hold.
+func factResults(answers []host.FactAnswer) []PreflightResult {
+	results := make([]PreflightResult, len(answers))
+	for i, a := range answers {
+		results[i] = PreflightResult{a.Name, a.Err}
 	}
+	return results
 }
 
 // factsFailed is the install's end refusing to finish, with every fact

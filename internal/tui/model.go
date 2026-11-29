@@ -31,6 +31,7 @@ const (
 	tabSSHPasswordAuth                  // SSH password auth toggle
 	tabSSHChangePassword                // change login password
 	tabSettings                         // the TUI's settings and Test release
+	tabPromiseDetails                   // every finding behind the Promises card
 )
 
 type openTab struct {
@@ -53,6 +54,9 @@ type openTab struct {
 
 type systemRefreshMsg struct{}
 type tickMsg time.Time
+
+// promisesTickMsg is due when an open TUI asks the promise facts again.
+type promisesTickMsg struct{}
 type latestVersionMsg string
 
 // tabActivatedMsg is delivered to a screen's HandleMsg
@@ -82,9 +86,10 @@ type Model struct {
 	sectionScreens [numSections]Screen
 
 	statusCollector statusReader
-	statusActive    *statusRequest
-	statusPending   bool
-	statusRevision  uint64
+	// status gates the reads of services, disk and memory, promises the
+	// far longer read of the promise facts.
+	status   readGate
+	promises readGate
 
 	// Navigation
 	nav            NavSidebar
@@ -188,6 +193,8 @@ func observeRuntimeState() *RuntimeState {
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		requestStatusCmd,
+		requestPromisesCmd,
+		promisesTickCmd(),
 		fetchLatestVersionCmd(),
 		clearReleasesFolderCmd(m.screenCtx.NodeUpdates, m.screenCtx.Version),
 		restoreSystemJobsCmd(m.screenCtx),

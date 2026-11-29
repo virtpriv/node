@@ -71,12 +71,12 @@ func journalStorageVerdict(catConfig string) error {
 		}
 	}
 	if files == 0 {
-		return errors.New("cannot read journald's settings: systemd-analyze printed no settings file")
+		return cannotRead("systemd-analyze", errors.New("cannot read journald's settings: systemd-analyze printed no settings file"))
 	}
 	var f findings
 	for _, s := range later {
 		if s.value == "persistent" {
-			f = nil
+			f = findings{}
 			continue
 		}
 		f.add("found Storage=%s in %s, which comes after vpn's own setting", s.value, s.file)
@@ -155,12 +155,14 @@ func keepJournalOnDisk() error {
 func CheckJournalOnDisk() error {
 	id, err := os.ReadFile(paths.MachineID)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", paths.MachineID, err)
+		return cannotRead("", fmt.Errorf("read %s: %w", paths.MachineID, err))
 	}
 	machine := strings.TrimSpace(string(id))
 	file := filepath.Join(paths.JournalDir, machine, "system.journal")
-	if _, err := os.Stat(file); err != nil {
+	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("system logs are still kept in memory, %s is missing", file)
+	} else if err != nil {
+		return cannotRead("", fmt.Errorf("check %s: %w", file, err))
 	}
 	// A journal file can be left from an earlier boot. journald removes the
 	// folder it keeps in memory only when the flush to disk worked.
@@ -168,7 +170,7 @@ func CheckJournalOnDisk() error {
 	if _, err := os.Stat(memory); err == nil {
 		return fmt.Errorf("system logs are still kept in memory, %s is still there", memory)
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("check %s: %w", memory, err)
+		return cannotRead("", fmt.Errorf("check %s: %w", memory, err))
 	}
 	return nil
 }

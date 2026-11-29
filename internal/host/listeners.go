@@ -18,8 +18,7 @@ var ufwMulticastPorts = map[string]string{"5353": "mDNS", "1900": "SSDP"}
 // machine". It asks ufw for the rules added to it, which must be vpn's SSH
 // rules alone, since a machine can hold ufw with rules of its own before the
 // install. The firewall drops every other port, so it then asks the kernel
-// which programs listen on the two ports ufw's own rules let in. It is asked
-// right after the firewall step and when the install finishes.
+// which programs listen on the two ports ufw's own rules let in.
 func CheckOnlySSHAnswers() error {
 	obs, err := observeSSHForFirewall()
 	if err != nil {
@@ -57,7 +56,7 @@ func addedRulesVerdict(out string, sshPorts []int) error {
 		rule = strings.TrimSpace(rule)
 		vpns := slices.ContainsFunc(sshPorts, func(p int) bool { return rule == fmt.Sprintf("ufw allow %d/tcp", p) })
 		if rule != "" && rule != "(None)" && !vpns {
-			f.add("found the firewall rule %s, which vpn did not set", rule)
+			f.addLine("A firewall rule vpn did not set: "+strings.TrimPrefix(rule, "ufw "), "found the firewall rule %s, which vpn did not set", rule)
 		}
 	}
 	return f.err("remove", "so only SSH answers from outside")

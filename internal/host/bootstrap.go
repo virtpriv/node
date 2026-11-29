@@ -300,13 +300,20 @@ var askFail2ban = func(args ...string) (string, error) {
 // nft on every port sshd listens on. Right after its restart the server opens
 // its socket before it has read its jails (2.5 s on an emulated VM), so the
 // whole question is asked again until it holds or its limit passes. Whether
-// fail2ban hears sshd is not asked (FIREWALL-001, decision 3).
-func CheckFail2banJail() error {
+// fail2ban hears sshd is not asked.
+func CheckFail2banJail() error { return checkFail2banJail(questionTimeout) }
+
+// fail2banWatchWait is how long System's read asks the question again. The
+// server needs under 3 seconds on an emulated VM, and a jail that stays
+// wrong must not hold every read for half a minute.
+const fail2banWatchWait = 10 * time.Second
+
+func checkFail2banJail(wait time.Duration) error {
 	obs, err := observeSSHForFail2ban()
 	if err != nil {
 		return fmt.Errorf("observe SSH ports: %w", err)
 	}
-	until := time.Now().Add(questionTimeout)
+	until := time.Now().Add(wait)
 	for {
 		err = fail2banVerdict(obs.Ports)
 		if err == nil || time.Now().After(until) {
@@ -314,6 +321,21 @@ func CheckFail2banJail() error {
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// watchFail2banJail is the same fact as System asks it. A stopped fail2ban
+// is told from one that does not answer by asking systemd first, which also
+// saves the wait on a server that will not come up.
+func watchFail2banJail() error {
+	active, err := system.ReadServiceActive(context.Background(), "fail2ban.service")
+	if err != nil {
+		return cannotRead("systemctl", fmt.Errorf("cannot read whether fail2ban runs: %w", err))
+	}
+	if !active {
+		return shown{line: "fail2ban is stopped, so wrong passwords are not limited.",
+			err: errors.New("found fail2ban stopped, so logins over SSH are not rate limited\n\nStart it with:\n\nsudo systemctl start fail2ban")}
+	}
+	return checkFail2banJail(fail2banWatchWait)
 }
 
 func fail2banVerdict(ports []int) error {
