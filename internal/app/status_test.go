@@ -20,10 +20,8 @@ func statusCollectorFixture(t *testing.T) *StatusCollector {
 		disk: func(context.Context, string) (system.DiskInfo, error) {
 			return system.DiskInfo{UsedBytes: 1_000_000_000}, nil
 		},
-		memory:  func() (system.MemInfo, error) { return system.MemInfo{UsedBytes: 1_000_000_000}, nil },
-		reboot:  func() (system.RebootFlag, error) { return system.RebootFlag{}, nil },
-		updates: func() (system.SecurityUpdates, error) { return system.SecurityUpdates{}, nil },
-		timers:  func(context.Context) ([]system.AptTimer, error) { return nil, nil },
+		memory: func() (system.MemInfo, error) { return system.MemInfo{UsedBytes: 1_000_000_000}, nil },
+		reboot: func() (system.RebootFlag, error) { return system.RebootFlag{}, nil },
 	}
 	return c
 }
@@ -116,34 +114,6 @@ func TestStatusCollectWaitsForSlowSourceWithoutLosingFastResult(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("collector did not finish")
-	}
-}
-
-// Debian checks once a day at a random time, so two good runs can be about 42
-// hours apart. Only a gap past 48 hours, or no run 48 hours after install,
-// is a warning.
-func TestSecurityUpdatesWarnOnlyAfterTwoDays(t *testing.T) {
-	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
-	installed := now.Add(-30 * 24 * time.Hour)
-	for _, tc := range []struct {
-		name  string
-		in    system.SecurityUpdates
-		state SecurityUpdatesState
-		since time.Time
-	}{
-		{"healthy gap", system.SecurityUpdates{LastRun: now.Add(-42 * time.Hour), Configured: installed}, SecurityUpdatesCurrent, now.Add(-42 * time.Hour)},
-		{"run overdue", system.SecurityUpdates{LastRun: now.Add(-49 * time.Hour), Configured: installed}, SecurityUpdatesOverdue, now.Add(-49 * time.Hour)},
-		{"fresh install", system.SecurityUpdates{Configured: now.Add(-20 * time.Hour)}, SecurityUpdatesNotRunYet, now.Add(-20 * time.Hour)},
-		{"never ran", system.SecurityUpdates{Configured: now.Add(-49 * time.Hour)}, SecurityUpdatesOverdue, now.Add(-49 * time.Hour)},
-		{"stamps older than the install", system.SecurityUpdates{LastRun: now.Add(-90 * 24 * time.Hour), Configured: now.Add(-20 * time.Hour)}, SecurityUpdatesNotRunYet, now.Add(-20 * time.Hour)},
-		{"no run since an old install", system.SecurityUpdates{LastRun: now.Add(-90 * 24 * time.Hour), Configured: now.Add(-49 * time.Hour)}, SecurityUpdatesOverdue, now.Add(-49 * time.Hour)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			state, since := SecurityUpdatesStatus(tc.in, now)
-			if state != tc.state || !since.Equal(tc.since) {
-				t.Fatalf("got %v since %v, want %v since %v", state, since, tc.state, tc.since)
-			}
-		})
 	}
 }
 

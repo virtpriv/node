@@ -3,6 +3,7 @@ package host
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 
@@ -84,7 +85,8 @@ func SaveFirewallRules() error {
 func CheckFirewallRules() error {
 	saved, err := os.ReadFile(paths.FirewallRules)
 	if err != nil {
-		return fmt.Errorf("cannot read %s: %w", paths.FirewallRules, unwrapPath(err))
+		// A copy that is not there does not come back by asking again.
+		return unread{stands: errors.Is(err, fs.ErrNotExist), err: fmt.Errorf("cannot read %s: %w", paths.FirewallRules, unwrapPath(err))}
 	}
 	now, err := firewallRules()
 	if err != nil {

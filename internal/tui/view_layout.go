@@ -2,7 +2,6 @@ package tui
 
 import (
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -50,7 +49,7 @@ func (m Model) viewMain() string {
 	// theme toggle is in the last row, with empty rows between.
 	var sideRows []string
 	var sideLines []bool
-	warning := m.screenCtx.Status != nil && m.screenCtx.Status.SystemWarning(time.Now())
+	warning := m.screenCtx.Status != nil && m.screenCtx.Status.SystemWarning()
 	for _, block := range m.nav.BlockRows(sidebarW, warning) {
 		for _, row := range block {
 			sideRows = append(sideRows, row)

@@ -26,9 +26,11 @@ func CheckSSHReadsVPNFirst() error {
 func sshReadOrder(mainFile, dir, ours string) error {
 	data, err := os.ReadFile(mainFile)
 	if err != nil {
-		return fmt.Errorf("cannot read %s: %w", mainFile, err)
+		return cannotRead("", fmt.Errorf("cannot read %s: %w", mainFile, err))
 	}
 	var found []string
+	// shows is System's line for the first finding.
+	shows := "sshd reads other settings before vpn's own."
 	first, included := 0, false
 	for n, line := range strings.Split(string(data), "\n") {
 		f := strings.Fields(line)
@@ -46,6 +48,7 @@ func sshReadOrder(mainFile, dir, ours string) error {
 	}
 	switch {
 	case !included:
+		shows = "sshd does not read vpn's SSH settings file."
 		found = append(found, fmt.Sprintf("found no line in %s that includes %s, so sshd would not read vpn's own file\n\nUse a machine with Debian's own %s", mainFile, dir, mainFile))
 	case first != 0:
 		found = append(found, fmt.Sprintf("found a setting on line %d of %s, above the line that includes %s. sshd reads it before vpn's own file\n\nMove it below that line, so vpn's SSH settings hold for every login", first, mainFile, dir))
@@ -55,6 +58,9 @@ func sshReadOrder(mainFile, dir, ours string) error {
 	// its start checks run.
 	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
+		if len(found) == 0 {
+			return cannotRead("", fmt.Errorf("cannot list %s: %v", dir, err))
+		}
 		found = append(found, fmt.Sprintf("cannot list %s: %v", dir, err))
 	}
 	for _, e := range entries {
@@ -66,5 +72,5 @@ func sshReadOrder(mainFile, dir, ours string) error {
 	if len(found) == 0 {
 		return nil
 	}
-	return errors.New(strings.Join(found, "\n\n"))
+	return shown{line: shows, err: errors.New(strings.Join(found, "\n\n"))}
 }

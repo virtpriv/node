@@ -69,11 +69,11 @@ func (m *Model) completePackageUpdate(msg packageUpdateResultMsg) tea.Cmd {
 		logger.TUI("Package update: %v", err)
 	}
 	m.invalidatePackageStatus()
-	return m.admitStatus()
+	return m.refreshAfterChange()
 }
 
-// packageResultText words a finished Update Packages job under UX-012's
-// freeze: an unknown outcome stays unknown.
+// packageResultText words a finished Update Packages job. An unknown outcome
+// stays unknown.
 func packageResultText(u app.JobUpdate) string {
 	switch u.Outcome {
 	case app.JobCompleted:

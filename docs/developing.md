@@ -49,8 +49,13 @@ want to leave, because root can no longer log in over SSH.
 vpn leaves sudo credential caching at the host default. The TUI runs
 unprivileged as `vpn`. Its privileged node operations go through the vpn API,
 served by `vpnd`, a socket-activated root service with fixed, validated
-requests and kernel peer-identity checks. Reads answer at once. Each change is
-a job: `vpnd` records it under `/var/lib/vpn/private/jobs/`, starts it in its
+requests and kernel peer-identity checks. Reads answer at once, except the
+read of the promise facts for System. It asks the machine every fact behind
+vpn's promises side by side, one read at a time, takes up to 90 seconds and
+changes nothing. The
+facts, their order and their questions are one list in
+`internal/host/facts.go`, which the install's start and end ask too. Each
+change is a job: `vpnd` records it under `/var/lib/vpn/private/jobs/`, starts it in its
 own systemd service (`vpn-job-<id>.service`, through `systemd-run`) and
 answers with its ID, and the TUI reads the job's record until it ends. One
 change runs at a time, and a second is refused at once, naming the job in the
@@ -154,6 +159,7 @@ vpn's own files.
 | /run/vpn/install.lock | Stable root-only runtime lock for one active base installer |
 | /run/vpnd.sock | vpnd's socket, root:vpn mode 0660, made by systemd from vpnd.socket |
 | /run/vpn/operations.lock | Root-only lock for accepting one change at a time, held by a Node Update while it runs |
+| /run/vpn/promise-facts.json | Root-only copy of the last answers on the promise facts, so `vpn.log` gets a line only when one changes. Gone after a restart |
 | /var/log/vpn.log | Application log, its lines marked install, verify, tui or system, rotated by /etc/logrotate.d/vpn past 10 MB, copied then emptied in place, four compressed copies |
 
 Set up by Debian's packages and tools when vpn asks, and two places of

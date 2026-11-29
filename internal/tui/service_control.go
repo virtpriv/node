@@ -59,13 +59,14 @@ func (m *Model) completeServiceAction(msg serviceActionResultMsg) tea.Cmd {
 	msg.owner.svcPending = nil
 	msg.owner.svcResult = serviceResultText(msg.attempt.request, app.VerifyServiceAction(msg.attempt.request, msg.update))
 	m.invalidateServiceStatus(msg.attempt.request.Service())
-	return m.admitStatus()
+	return m.refreshAfterChange()
 }
 
 func (m *Model) invalidateServiceStatus(service string) {
-	m.statusRevision++
+	m.status.revision++
+	err := errors.New("service state may have changed")
+	m.invalidatePromises(err)
 	if status := m.screenCtx.Status; status != nil {
-		err := errors.New("service state may have changed")
 		observation := status.Services[service]
 		observation.Err = err
 		if status.Services != nil {

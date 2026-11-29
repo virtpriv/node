@@ -101,8 +101,10 @@ func TestServiceMutationRejectsPredatingStatusAtAdmissionAndCompletion(t *testin
 		t.Fatal("pre-action read published")
 	}
 	fake.results <- fake.serviceDone()
-	if statusUpdate(&m, resultCmd()) != nil {
-		t.Fatal("completion started overlapping collector")
+	// The completion asks the promise facts again and starts no second
+	// status collector.
+	if statusUpdate(&m, resultCmd()) == nil || len(reader.calls) != 0 {
+		t.Fatal("completion started overlapping collector, or asked no promise facts")
 	}
 	during.result <- app.StatusSnapshot{Services: map[string]app.Observation[bool]{"tor": freshStatus(true)}}
 	after, afterDone := startStatusCommand(t, statusUpdate(&m, <-duringDone), reader)

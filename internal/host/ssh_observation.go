@@ -74,12 +74,12 @@ func parseSSHObservation(sshdOutput string) (SSHObservation, error) {
 	}
 
 	if len(portSet) == 0 {
-		return SSHObservation{}, errors.New(
-			"no listening port found in sshd -T output")
+		return SSHObservation{}, cannotRead("sshd", errors.New(
+			"no listening port found in sshd -T output"))
 	}
 	if !pwSeen {
-		return SSHObservation{}, errors.New(
-			"passwordauthentication not present in sshd -T output")
+		return SSHObservation{}, cannotRead("sshd", errors.New(
+			"passwordauthentication not present in sshd -T output"))
 	}
 
 	ports := make([]int, 0, len(portSet))

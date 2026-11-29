@@ -47,6 +47,10 @@ const (
 	// OperationsLock makes a change's acceptance one step, and the update
 	// worker holds it for its run.
 	OperationsLock = RuntimeDir + "/operations.lock"
+	// PromiseFactsSeen holds the answers vpnd last gave to a read of the
+	// promise facts, so vpn.log gets a line only when one changes. It is
+	// gone after a restart.
+	PromiseFactsSeen = RuntimeDir + "/promise-facts.json"
 )
 
 // ── Tor ──────────────────────────────────────────────────

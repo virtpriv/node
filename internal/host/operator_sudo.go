@@ -105,7 +105,7 @@ func VerifyOperatorSudo() error {
 		return errors.New("owner sudo verification requires root")
 	}
 	if _, err := sudoOutput("/usr/sbin/visudo", "-c"); err != nil {
-		return fmt.Errorf("cannot confirm sudo's settings with visudo -c: %w", err)
+		return refused("sudo refuses its settings files.", fmt.Errorf("cannot confirm sudo's settings with visudo -c: %w", err))
 	}
 	out, err := sudoOutput("/usr/bin/sudo", "-n", "-ll", "-U", paths.AdminUser)
 	if err != nil {
@@ -118,7 +118,8 @@ var unsafeSudoAuthentication = regexp.MustCompile(`(^|[\s,])(!authenticate|rootp
 
 func verifyOperatorSudoListing(out string) error {
 	if unsafeSudoAuthentication.MatchString(out) {
-		return errors.New("found a sudo setting that changes which password sudo asks the vpn account for. Inspect sudo -ll -U vpn")
+		return shown{line: "A sudo setting changes which password sudo asks for.",
+			err: errors.New("found a sudo setting that changes which password sudo asks the vpn account for. Inspect sudo -ll -U vpn")}
 	}
 	grant := false
 	for _, entry := range strings.Split(out, "Sudoers entry:")[1:] {

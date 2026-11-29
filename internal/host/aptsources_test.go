@@ -1,6 +1,7 @@
 package host
 
 import (
+	"cmp"
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
@@ -37,7 +38,8 @@ type fakeAptMachine struct {
 	timers  map[string]string   // the nightly timers' UnitFileState
 	active  map[string]string   // their ActiveState, left out when missing
 	starts  map[string][]string // the services' commands, as systemctl show prints them
-	dropIns map[string]string   // their DropInPaths
+	dropIns map[string]string   // the units' DropInPaths
+	reload  map[string]string   // their NeedDaemonReload, "no" when missing
 }
 
 type fakeTarget struct {
@@ -244,8 +246,11 @@ func (m *fakeAptMachine) run(name string, args ...string) (string, error) {
 						lines = append(lines, "ExecStart="+c)
 					}
 				}
-				if p == "DropInPaths" && strings.HasSuffix(a, ".service") {
+				if p == "DropInPaths" {
 					lines = append(lines, "DropInPaths="+m.dropIns[a])
+				}
+				if p == "NeedDaemonReload" {
+					lines = append(lines, "NeedDaemonReload="+cmp.Or(m.reload[a], "no"))
 				}
 			}
 			blocks = append(blocks, strings.Join(lines, "\n"))

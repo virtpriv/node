@@ -281,7 +281,7 @@ func (s *server) handle(c *net.UnixConn) {
 		return
 	}
 	// One deadline bounds the rest of this connection's socket I/O. A job's
-	// work never runs here, so no request needs long.
+	// work never runs here, so only the read of the promise facts needs long.
 	if err := c.SetDeadline(time.Now().Add(def.deadline)); err != nil {
 		auditErr(`{"event":"error","detail":"arm request deadline: %v"}`, err)
 		return

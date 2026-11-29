@@ -21,6 +21,9 @@ func TestEveryEntryIsOneLine(t *testing.T) {
 		{"a control character", "found \x1b[2Jthis", "found  [2Jthis"},
 		{"a bidi override and a line separator", "found \u202eevil\u202c and\u2028more", "found  evil  and more"},
 		{"an empty paragraph", "found it.\n\n\n\nremove it", "found it. Remove it"},
+		{"a command on its own line",
+			"found fail2ban stopped\n\nStart it with:\n\nsudo systemctl start fail2ban\n\nundo it",
+			"found fail2ban stopped. Start it with: sudo systemctl start fail2ban. Undo it"},
 		{"one line", "step 3/16 complete: Closing every port except SSH", "step 3/16 complete: Closing every port except SSH"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

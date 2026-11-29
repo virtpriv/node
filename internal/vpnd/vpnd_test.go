@@ -60,7 +60,7 @@ func TestActivationListenerRefusals(t *testing.T) {
 // must be a deliberate act that updates this list too.
 func TestMenuIsExactlyTheRuledSet(t *testing.T) {
 	want := []string{
-		api.VerbReadAccounts, api.VerbReadAccount, api.VerbReadSSHAuth,
+		api.VerbReadAccounts, api.VerbReadAccount, api.VerbReadSSHAuth, api.VerbReadPromiseFacts,
 		api.VerbJobStatus, api.VerbStartJob,
 		api.VerbStartUpdate, api.VerbResumeUpdate, api.VerbCancelUpdate,
 	}

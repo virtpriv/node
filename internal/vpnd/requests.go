@@ -20,7 +20,8 @@ import (
 // Each request: a typed parameter struct decoded strictly, validation
 // against closed sets, then a read, a Node Update control or the start of a
 // job. Deadlines bound the connection's socket I/O. A job's
-// work runs in its own service, so none needs long.
+// work runs in its own service, so none needs long but the read of the
+// promise facts, which asks the machine about every promise.
 
 type request struct {
 	deadline time.Duration
@@ -48,14 +49,15 @@ func refuse(err error) error { return unchanged{err} }
 
 func menu() map[string]request {
 	return map[string]request{
-		api.VerbReadAccounts: {deadline: time.Minute, handle: readAccounts},
-		api.VerbReadAccount:  {deadline: time.Minute, handle: readAccount},
-		api.VerbReadSSHAuth:  {deadline: time.Minute, handle: readSSHAuth},
-		api.VerbJobStatus:    {deadline: 30 * time.Second, quiet: true, handle: jobStatus},
-		api.VerbStartJob:     {deadline: time.Minute, handle: startJob},
-		api.VerbStartUpdate:  {deadline: time.Minute, handle: startUpdate},
-		api.VerbResumeUpdate: {deadline: time.Minute, handle: resumeUpdate},
-		api.VerbCancelUpdate: {deadline: time.Minute, handle: cancelUpdate},
+		api.VerbReadAccounts:     {deadline: time.Minute, handle: readAccounts},
+		api.VerbReadAccount:      {deadline: time.Minute, handle: readAccount},
+		api.VerbReadSSHAuth:      {deadline: time.Minute, handle: readSSHAuth},
+		api.VerbReadPromiseFacts: {deadline: watchDeadline, handle: readPromiseFacts},
+		api.VerbJobStatus:        {deadline: 30 * time.Second, quiet: true, handle: jobStatus},
+		api.VerbStartJob:         {deadline: time.Minute, handle: startJob},
+		api.VerbStartUpdate:      {deadline: time.Minute, handle: startUpdate},
+		api.VerbResumeUpdate:     {deadline: time.Minute, handle: resumeUpdate},
+		api.VerbCancelUpdate:     {deadline: time.Minute, handle: cancelUpdate},
 	}
 }
 
@@ -88,8 +90,9 @@ func noParams(params json.RawMessage) error {
 //
 // Display facts the TUI needs at human cadence, read from their source at
 // the moment of the question, because they can change with no change of
-// ours involved. They answer at once, also while a job runs, and get the
-// same peer check and journal record as every other request.
+// ours involved. They answer at once, the promise facts within their limit,
+// also while a job runs, and get the same peer check and journal record as
+// every other request.
 
 func readAccounts(_ *call, params json.RawMessage) (any, error) {
 	if err := noParams(params); err != nil {

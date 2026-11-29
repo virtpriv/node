@@ -96,11 +96,22 @@ TUI does not undo an action the server accepted.
 apt reads its sources only in `/etc/apt/vpn.sources.d`. A source added
 anywhere else is not read.
 
-System shows a Security updates box only when something needs you, such as a
-restart that waits or is late, no successful nightly update for two days, or
-the nightly updates switched off. Its red lines and a stopped service put a
-red dot before System in the sidebar. After Update Packages,
+System shows a Promises box only while something needs you. vpn asks the
+machine whether its promises still hold when you open it, every ten minutes
+while it is open and after a change it made. A promise that may no longer
+hold stands in red with one line that says what vpn found, such as nightly
+updates switched off, no successful nightly update for two days or a firewall
+rule vpn did not set. **Check again** asks at once. **Details** shows every
+finding in full, with the file and the setting, and `/var/log/vpn.log` gets a
+line when a finding appears, changes or goes. The red lines and a stopped
+service put a red dot before System in the sidebar. A restart that waits for
+the night stands under the version. After Update Packages,
 "No updates for N days" stays until the next nightly update succeeds.
+
+vpn tells you about a promise only while it is open. The checks guard against
+mistakes and drift, not against someone with root, who can fool any check.
+Software or settings you add yourself show as a warning for each promise they
+break, for as long as they stay.
 
 When a restart is needed, **System** shows a **Reboot** button. "Reboot
 requested" means systemd accepted the request, not that the server has

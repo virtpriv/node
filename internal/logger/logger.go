@@ -59,7 +59,9 @@ func Log(section, format string, args ...interface{}) {
 }
 
 // oneLine keeps a message on one line, so every line of the log starts with
-// its time. Paragraphs become sentences. Any other line break, control
+// its time. Paragraphs become sentences. A paragraph that ends in a colon
+// leads in to the next one, a command on a line of its own, which follows it
+// as it is written. Any other line break, control
 // character or invisible format character becomes a space, as theme.PlainText
 // does for the screens, so a program's own output cannot control a terminal
 // that shows the log or disguise the order of what it shows.
@@ -77,11 +79,11 @@ func oneLine(msg string) string {
 		}
 	}
 	for i, p := range paras {
-		if i > 0 {
+		if i > 0 && !strings.HasSuffix(paras[i-1], ":") {
 			r, n := utf8.DecodeRuneInString(p)
 			p = string(unicode.ToUpper(r)) + p[n:]
 		}
-		if i < len(paras)-1 && !strings.HasSuffix(p, ".") {
+		if i < len(paras)-1 && !strings.HasSuffix(p, ".") && !strings.HasSuffix(p, ":") {
 			p += "."
 		}
 		paras[i] = p

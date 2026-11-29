@@ -10,17 +10,18 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/virtpriv/node/internal/api"
 	"github.com/virtpriv/node/internal/app"
 	"github.com/virtpriv/node/internal/bytesize"
 	"github.com/virtpriv/node/internal/release"
 	"github.com/virtpriv/node/internal/servicecontrol"
-	"github.com/virtpriv/node/internal/system"
 	"github.com/virtpriv/node/internal/theme"
 )
 
 // ── SystemHomeScreen ──────────────────────────────────
-// Section home for System. Two focus zones, the buttons and
-// the scrollable service list with hotkey actions.
+// Section home for System. Three focus zones: the buttons, the Promises
+// card's buttons while it shows any, and the scrollable service list with
+// hotkey actions.
 //
 // Buttons are dynamic and only actionable ones appear. Updates,
 // Accounts and Settings always show, and Reboot shows when required.
@@ -36,7 +37,12 @@ import (
 const (
 	sysHomeZoneButtons  = 0
 	sysHomeZoneServices = 1
+	sysHomeZoneCard     = 2
 )
+
+// sysHomeZoneOrder is the way down the screen: the top row, Services, then
+// the Promises card's buttons. Up goes back the same way.
+var sysHomeZoneOrder = []int{sysHomeZoneButtons, sysHomeZoneServices, sysHomeZoneCard}
 
 // sysBtn identifies a logical button action independent
 // of its position in the dynamic button bar.
@@ -54,6 +60,8 @@ type SystemHomeScreen struct {
 	btnIdx    int
 	focusZone int
 	svcCursor int
+	// cardBtnIdx is the focused button of the Promises card.
+	cardBtnIdx int
 
 	// Confirmed service identity is independent of the cursor.
 	svcConfirm *servicecontrol.Request
@@ -110,6 +118,9 @@ func (s *SystemHomeScreen) HandleKey(
 	if s.btnIdx > maxBtn {
 		s.btnIdx = maxBtn
 	}
+	card := promiseButtons(s.ctx.Status)
+	s.focusZone = s.zone()
+	s.cardBtnIdx = max(min(s.cardBtnIdx, len(card)-1), 0)
 
 	switch keyStr {
 	case "ctrl+c":
@@ -120,48 +131,38 @@ func (s *SystemHomeScreen) HandleKey(
 			s.btnIdx--
 			return s, nil
 		}
+		if s.focusZone == sysHomeZoneCard && s.cardBtnIdx > 0 {
+			s.cardBtnIdx--
+			return s, nil
+		}
 		return s, emitFocusSidebar
 	case "right":
 		if s.focusZone == sysHomeZoneButtons &&
 			s.btnIdx < maxBtn {
 			s.btnIdx++
 		}
+		if s.focusZone == sysHomeZoneCard && s.cardBtnIdx < len(card)-1 {
+			s.cardBtnIdx++
+		}
 		return s, nil
 	case "up":
-		if s.focusZone == sysHomeZoneServices {
-			if s.svcCursor > 0 {
-				s.svcCursor--
-			} else {
-				s.focusZone = sysHomeZoneButtons
-				s.btnIdx = 0
-			}
+		if s.focusZone == sysHomeZoneServices && s.svcCursor > 0 {
+			s.svcCursor--
 			return s, nil
 		}
-		if s.ctx.HasTabs {
+		if !s.moveZone(-1) && s.ctx.HasTabs {
 			return s, emitFocusTabBar
 		}
 		return s, nil
 	case "down", "tab":
-		if s.focusZone == sysHomeZoneButtons {
-			if s.svcCount() > 0 {
-				s.focusZone = sysHomeZoneServices
-				s.svcCursor = 0
-			}
+		if s.focusZone == sysHomeZoneServices && s.svcCursor < s.svcCount()-1 {
+			s.svcCursor++
 			return s, nil
 		}
-		if s.focusZone == sysHomeZoneServices {
-			if s.svcCursor < s.svcCount()-1 {
-				s.svcCursor++
-			}
-		}
+		s.moveZone(1)
 		return s, nil
 	case "shift+tab":
-		if s.focusZone == sysHomeZoneServices {
-			s.focusZone = sysHomeZoneButtons
-			s.btnIdx = 0
-			return s, nil
-		}
-		if s.ctx.HasTabs {
+		if !s.moveZone(-1) && s.ctx.HasTabs {
 			return s, emitFocusTabBar
 		}
 		return s, nil
@@ -201,6 +202,17 @@ func (s *SystemHomeScreen) HandleKey(
 	case "backspace":
 		return s, emitFocusSidebar
 	case "enter":
+		if s.focusZone == sysHomeZoneCard {
+			switch card[s.cardBtnIdx] {
+			case promiseBtnCheckAgain:
+				if !s.ctx.PromisesAsking {
+					return s, requestPromisesCmd
+				}
+			case promiseBtnDetails:
+				return s, openPromiseDetailsCmd(s.ctx)
+			}
+			return s, nil
+		}
 		if s.focusZone == sysHomeZoneButtons &&
 			s.btnIdx < len(actions) {
 			switch actions[s.btnIdx] {
@@ -219,6 +231,44 @@ func (s *SystemHomeScreen) HandleKey(
 		return s, nil
 	}
 	return s, nil
+}
+
+// zone is the zone that has the focus. The card's buttons come and go with
+// the answers, and a card that went away under the focus leaves it on the
+// top row.
+func (s *SystemHomeScreen) zone() int {
+	if s.focusZone == sysHomeZoneCard && len(promiseButtons(s.ctx.Status)) == 0 {
+		return sysHomeZoneButtons
+	}
+	return s.focusZone
+}
+
+// moveZone moves the focus one zone down (1) or up (-1) the screen's order,
+// past a zone that has nothing to focus. It reports whether it moved.
+func (s *SystemHomeScreen) moveZone(step int) bool {
+	at := slices.Index(sysHomeZoneOrder, s.focusZone)
+	for i := at + step; i >= 0 && i < len(sysHomeZoneOrder); i += step {
+		zone := sysHomeZoneOrder[i]
+		if zone == sysHomeZoneCard && len(promiseButtons(s.ctx.Status)) == 0 ||
+			zone == sysHomeZoneServices && s.svcCount() == 0 {
+			continue
+		}
+		s.focusZone = zone
+		switch zone {
+		case sysHomeZoneButtons:
+			s.btnIdx = 0
+		case sysHomeZoneCard:
+			s.cardBtnIdx = 0
+		case sysHomeZoneServices:
+			// Coming up from the card lands on the last service.
+			s.svcCursor = 0
+			if step < 0 {
+				s.svcCursor = s.svcCount() - 1
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // ── Confirm handlers ────────────────────────────────────
@@ -299,6 +349,22 @@ func (s *SystemHomeScreen) View(
 					Render(updateText), w))
 	}
 
+	// A restart that waits for the night is news, not a broken promise, so
+	// it stands under the version. The TUI reads the flag itself. When the
+	// nightly run starts next and whether the restart is late are vpnd's
+	// answers, and without them the line says only that a restart is
+	// required.
+	if status != nil {
+		restart := status.Promises.Value.Restart
+		if r := status.Reboot; r.Known() && r.Value.Required && !restart.Late {
+			line := "Reboot required"
+			if !restart.Automatic.IsZero() {
+				line += ", automatic " + inHours(time.Until(restart.Automatic))
+			}
+			headerLines = append(headerLines, centerPad(theme.Value.Render(observationText(r, line)), w))
+		}
+	}
+
 	headerLines = append(headerLines, "")
 
 	btnLabels := s.buttonLabels()
@@ -307,7 +373,7 @@ func (s *SystemHomeScreen) View(
 		renderButtons(
 			btnLabels, s.btnIdx,
 			isFocused &&
-				s.focusZone == sysHomeZoneButtons, w))
+				s.zone() == sysHomeZoneButtons, w))
 	headerLines = append(headerLines, "")
 
 	if s.sysConfirm != "" {
@@ -429,14 +495,20 @@ func (s *SystemHomeScreen) View(
 
 	midLines = append(midLines, "")
 
-	// Security updates card, shown only while it has something to say.
+	// Promises card, shown only while it has something to say.
 	if status != nil {
-		if lines := securityUpdatesLines(status, time.Now()); len(lines) > 0 {
+		if lines := promisesLines(status); len(lines) > 0 {
 			midLines = append(midLines,
 				"  "+border.Render("┌"+strings.Repeat("─", boxW-2)+"┐"),
-				"  "+border.Render("│")+pad(titleStyle.Render(" Security updates"), boxW-2)+border.Render("│"))
+				"  "+border.Render("│")+pad(titleStyle.Render(" Promises"), boxW-2)+border.Render("│"))
 			for _, line := range lines {
 				midLines = append(midLines, "  "+border.Render("│")+pad(clampLine(" "+line, boxW-2), boxW-2)+border.Render("│"))
+			}
+			if buttons := promiseButtons(status); len(buttons) > 0 {
+				row := renderLabelButtons(s.promiseButtonLabels(buttons), s.cardBtnIdx, isFocused && s.focusZone == sysHomeZoneCard)
+				for _, r := range strings.Split(row, "\n") {
+					midLines = append(midLines, "  "+border.Render("│")+pad(clampLine(r, boxW-2), boxW-2)+border.Render("│"))
+				}
 			}
 			midLines = append(midLines,
 				"  "+border.Render("└"+strings.Repeat("─", boxW-2)+"┘"),
@@ -537,17 +609,24 @@ func (s *SystemHomeScreen) HelpBindings() []key.Binding {
 	if s.focusZone == sysHomeZoneServices {
 		return s.serviceBindings()
 	}
+	withoutEnter := func(bindings []key.Binding) []key.Binding {
+		return slices.DeleteFunc(bindings, func(b key.Binding) bool { return slices.Contains(b.Keys(), "enter") })
+	}
+	if s.zone() == sysHomeZoneCard {
+		card := promiseButtons(s.ctx.Status)
+		i := min(s.cardBtnIdx, len(card)-1)
+		bindings := append(buttonNav(i), bind(theme.KeyUp, "services", "up"), kEnter, kQuit)
+		if card[i] == promiseBtnCheckAgain && s.ctx.PromisesAsking {
+			return withoutEnter(bindings)
+		}
+		return bindings
+	}
 	bindings := homeButtonBindings("services", s.btnIdx, s.ctx.HasTabs)
 	actions := s.buttonActions()
 	blocked := s.btnIdx < len(actions) &&
 		actions[s.btnIdx] == sysBtnReboot && (s.rebootPending != nil || s.rebootAccepted)
 	if blocked {
-		for i := range bindings {
-			if slices.Contains(bindings[i].Keys(), "enter") {
-				bindings = slices.Delete(bindings, i, i+1)
-				break
-			}
-		}
+		return withoutEnter(bindings)
 	}
 	return bindings
 }
@@ -625,55 +704,144 @@ func (s *SystemHomeScreen) svcName(i int) string {
 	return ""
 }
 
-// securityUpdatesLines are the Security updates card's lines, none on a
-// normal day. Each is something the owner may act on. Red marks what sets the
-// sidebar's dot.
-func securityUpdatesLines(status *statusSnapshot, now time.Time) []string {
-	var lines []string
+// The promises' broken forms, the card's red lines, in the order System
+// shows them.
+var promiseHeadlines = []struct{ promise, headline string }{
+	{api.PromiseFixes, "Security fixes may not arrive"},
+	{api.PromiseSSH, "SSH logins may not be protected"},
+	{api.PromiseOnlySSH, "Something other than SSH may reach this server"},
+	{api.PromiseWayIn, "You could be locked out of your server"},
+}
 
-	if u := status.Updates; u.Known() {
-		if state, since := app.SecurityUpdatesStatus(u.Value, now); state == app.SecurityUpdatesOverdue {
-			days := int(now.Sub(since) / (24 * time.Hour))
-			lines = append(lines, theme.Warning.Render(observationText(u, fmt.Sprintf("No updates for %d days", days))),
-				"", theme.Value.Render("Select Updates, then Update Packages, to install them now."))
+// promiseLine is the one fact a promise shows on the card: the first that
+// does not hold, or else the first vpn could not check. Details shows the
+// rest.
+func promiseLine(warnings []api.PromiseFact, promise string) (api.PromiseFact, bool) {
+	for _, answer := range []string{api.FactDoesNotHold, api.FactCannotTell} {
+		for _, f := range warnings {
+			if f.Promise == promise && f.Answer == answer {
+				return f, true
+			}
 		}
 	}
+	return api.PromiseFact{}, false
+}
 
-	if r := status.Reboot; r.Known() && r.Value.Required {
-		if app.RebootLate(r.Value, now) {
-			lines = append(lines, theme.Warning.Render(observationText(r, "Reboot required. The node did not reboot by itself.")),
-				"", theme.Value.Render("Select Reboot to do it now."))
-		} else {
-			// The nightly run reboots the machine right after it. Without its
-			// time, the line says only that a reboot is required.
-			line := "Reboot required"
-			if status.Timers.Known() {
-				for _, t := range status.Timers.Value {
-					if t.Name == "apt-daily-upgrade.timer" && t.State == system.AptTimerRunning && !t.Next.IsZero() {
-						line += ", automatic " + inHours(t.Next.Sub(now))
-					}
-				}
-			}
-			lines = append(lines, theme.Value.Render(observationText(r, line)))
+// promisesLines are the Promises card's lines, none while every fact holds
+// or before vpnd answered, when there is no fact. Each promise with a
+// warning gets its broken form in red, which sets the sidebar's dot, and one
+// line below. Then the sentences that name the button to press. The card
+// never repeats a control System already has. A late nightly run names
+// Update Packages, a late restart names Reboot, and a stopped Tor's line
+// names Services.
+func promisesLines(status *statusSnapshot) []string {
+	warnings := app.PromiseWarnings(status.Promises.Value)
+	var lines, sentences []string
+	for _, p := range promiseHeadlines {
+		f, ok := promiseLine(warnings, p.promise)
+		if !ok {
+			continue
+		}
+		lines = append(lines,
+			theme.Warning.Render(observationText(status.Promises, p.headline)),
+			theme.Value.Render("  "+theme.PlainText(f.Line)))
+		// A sentence names a control only under the line it belongs to,
+		// and not for a fact vpn could not check.
+		switch {
+		case f.Answer != api.FactDoesNotHold:
+		case f.ID == api.FactNightlyRan:
+			sentences = append(sentences, "Select Updates, then Update Packages, to install them now.")
+		case f.ID == api.FactRestartDone:
+			sentences = append(sentences, "Select Reboot to do it now.")
 		}
 	}
-
-	if status.Timers.Known() {
-		var off []string
-		for _, t := range status.Timers.Value {
-			if t.State != system.AptTimerRunning {
-				off = append(off, t.Name)
-			}
-		}
-		if len(off) > 0 {
-			lines = append(lines, theme.Warning.Render(observationText(status.Timers, "Security updates are off")),
-				theme.Value.Render("To turn them on, quit and run:"), "")
-			for _, name := range off {
-				lines = append(lines, theme.Value.Render("sudo systemctl enable --now "+name))
-			}
+	if len(lines) == 0 {
+		return nil
+	}
+	// Check again is named only while asking again can change an answer.
+	again := slices.ContainsFunc(warnings, func(f api.PromiseFact) bool { return f.Answer == api.FactCannotTell && !f.Stands })
+	switch buttons := promiseButtons(status); {
+	case again:
+		sentences = append(sentences, "Select Check again to ask now.")
+	case slices.Contains(buttons, promiseBtnDetails):
+		sentences = append(sentences, "Select Details to see what vpn found.")
+	}
+	if len(sentences) > 0 {
+		lines = append(lines, "")
+		for _, sentence := range sentences {
+			lines = append(lines, theme.Value.Render(sentence))
 		}
 	}
 	return lines
+}
+
+type promiseBtn int
+
+const (
+	promiseBtnCheckAgain promiseBtn = iota
+	promiseBtnDetails
+)
+
+// promiseButtons are the card's buttons, each shown only while a warning
+// offers it: Check again while vpn could not check a fact, Details while a
+// warning has more to show than its line or stands behind another warning
+// of its promise, where the card does not show it.
+func promiseButtons(status *statusSnapshot) []promiseBtn {
+	if status == nil {
+		return nil
+	}
+	warnings := app.PromiseWarnings(status.Promises.Value)
+	checkAgain, details, shown := false, false, 0
+	for _, p := range promiseHeadlines {
+		if _, ok := promiseLine(warnings, p.promise); ok {
+			shown++
+		}
+	}
+	details = len(warnings) > shown
+	for _, f := range warnings {
+		checkAgain = checkAgain || f.Answer == api.FactCannotTell
+		details = details || len(f.Details) > 0
+	}
+	var buttons []promiseBtn
+	if checkAgain {
+		buttons = append(buttons, promiseBtnCheckAgain)
+	}
+	if details {
+		buttons = append(buttons, promiseBtnDetails)
+	}
+	return buttons
+}
+
+func (s *SystemHomeScreen) promiseButtonLabels(buttons []promiseBtn) []string {
+	labels := make([]string, len(buttons))
+	for i, b := range buttons {
+		switch b {
+		case promiseBtnCheckAgain:
+			labels[i] = "Check again"
+			if s.ctx.PromisesAsking {
+				labels[i] = "Checking..."
+			}
+		case promiseBtnDetails:
+			labels[i] = "Details"
+		}
+	}
+	return labels
+}
+
+// renderLabelButtons draws a row of buttons, each as wide as its label.
+func renderLabelButtons(labels []string, activeIdx int, focused bool) string {
+	parts := make([]string, len(labels))
+	for i, label := range labels {
+		style := theme.BtnNormal
+		if focused && activeIdx == i {
+			style = theme.BtnFocused
+		}
+		parts[i] = style.Width(lipgloss.Width(label) + 2).AlignHorizontal(lipgloss.Center).Render(label)
+		if i > 0 {
+			parts[i] = lipgloss.NewStyle().PaddingLeft(2).Render(parts[i])
+		}
+	}
+	return lipgloss.NewStyle().PaddingLeft(1).Render(lipgloss.JoinHorizontal(lipgloss.Top, parts...))
 }
 
 // inHours says how far ahead a time is, to the nearest hour.
