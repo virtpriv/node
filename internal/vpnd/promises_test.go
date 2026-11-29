@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +41,8 @@ func TestReadPromiseFactsAnswer(t *testing.T) {
 	standInWatch(t, host.Watch{
 		Facts: []host.FactAnswer{
 			{ID: "a", Name: "a holds", Promise: host.PromiseFixes, Answer: host.Holds},
-			{ID: "b", Name: "b fails", Promise: host.PromiseSSH, Answer: host.DoesNotHold, Line: "line b", Details: []string{"one", "two"}, Err: errors.New("one\n\ntwo")},
+			{ID: "b", Name: "b fails", Promise: host.PromiseSSH, Answer: host.DoesNotHold, Line: "line b", Details: []string{"one", "two"}, Err: errors.New("one\n\ntwo"),
+				PutBack: []host.Repair{{ID: "x", What: "do x"}, {ID: "y", What: "do y"}}},
 			{ID: "c", Name: "c unknown", Promise: host.PromiseOnlySSH, Answer: host.CannotTell, Line: "line c", Details: []string{"three"}, Stands: true, Err: errors.New("three")},
 			{ID: host.FactNightlyRan, Name: "d", Promise: host.PromiseWayIn, Answer: host.DoesNotHold, Line: "line d", Err: errors.New("bare")},
 			{ID: host.FactRestartDone, Name: "e", Promise: host.PromiseFixes, Answer: host.Holds},
@@ -70,6 +72,10 @@ func TestReadPromiseFactsAnswer(t *testing.T) {
 	}
 	if got.Facts[3].ID != api.FactNightlyRan || got.Facts[4].ID != api.FactRestartDone {
 		t.Errorf("the facts System has a control for are named %q and %q", got.Facts[3].ID, got.Facts[4].ID)
+	}
+	// What Put back would do goes with its fact, and only with it.
+	if want := []api.PutBackStep{{ID: "x", What: "do x"}, {ID: "y", What: "do y"}}; !slices.Equal(got.Facts[1].PutBack, want) || len(got.Facts[2].PutBack) != 0 {
+		t.Errorf("put back %+v and %+v", got.Facts[1].PutBack, got.Facts[2].PutBack)
 	}
 	if !got.Restart.Late || !got.Restart.Automatic.Equal(since) {
 		t.Errorf("restart %+v", got.Restart)

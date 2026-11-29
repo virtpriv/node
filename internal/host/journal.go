@@ -91,6 +91,7 @@ func SetupJournalAccess() error {
 	if err := keepJournalOnDisk(); err != nil {
 		return err
 	}
+	logger.Install("System logs are kept on disk in %s", paths.JournalDir)
 
 	// systemd-journal membership grants read on ALL system
 	// journals, sshd's included. The TUI shows the node's service
@@ -118,7 +119,8 @@ func SetupJournalAccess() error {
 
 // keepJournalOnDisk writes vpn's journald file, restarts journald, moves the
 // journal kept in memory to disk and checks that the journal file is there.
-// Each part can run again after a kill.
+// Each part can run again after a kill. The install's step and Put back run
+// it.
 func keepJournalOnDisk() error {
 	if err := os.MkdirAll(filepath.Dir(paths.JournaldDropIn), 0o755); err != nil {
 		return fmt.Errorf("create %s: %w", filepath.Dir(paths.JournaldDropIn), err)
@@ -143,11 +145,7 @@ func keepJournalOnDisk() error {
 	if err := system.RunRoot("journalctl", "--flush"); err != nil {
 		return err
 	}
-	if err := CheckJournalOnDisk(); err != nil {
-		return err
-	}
-	logger.Install("System logs are kept on disk in %s", paths.JournalDir)
-	return nil
+	return CheckJournalOnDisk()
 }
 
 // CheckJournalOnDisk is the fact "system logs are kept on disk": this boot's

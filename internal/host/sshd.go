@@ -420,7 +420,8 @@ func vpnSSHPasswordSetting(file string) (string, error) {
 func checkSSHKeepsVPNSettings() error {
 	setting, err := vpnSSHPasswordSetting(paths.SSHDDropIn)
 	if err != nil {
-		return err
+		finding, _ := sshFileFinding(err, CheckSSHReadsVPNFirst)
+		return finding
 	}
 	return askSSHPolicy(func(owner, root string) error {
 		_, err := verifySSHSettings(setting, owner, root)
@@ -489,6 +490,10 @@ func checkSSHLoaded() error {
 // the start counts. systemd prints whole seconds, so a file changed in the
 // second of the load counts as loaded. A stopped sshd reads its files when
 // it next starts.
+//
+// The finding names no command for a reload. A reload makes every file live,
+// one that keeps the vpn account out among them, so Put back does it, and
+// only while the files pass vpn's own checks.
 func sshLoaded(unit map[string]string, mainFile, dir string) error {
 	const cannot = "cannot read when sshd loaded its settings: "
 	state, ok := unit["ActiveState"]
@@ -523,7 +528,7 @@ func sshLoaded(unit map[string]string, mainFile, dir string) error {
 		}
 		if changed, _ := st.Ctim.Unix(); changed > seconds {
 			return unread{stands: true, line: "sshd has not loaded its settings since they changed.",
-				err: fmt.Errorf("found %s changed after sshd last loaded its settings, so sshd may run with other settings than its files hold\n\nLoad them with:\n\nsudo systemctl reload ssh", file)}
+				err: fmt.Errorf("found %s changed after sshd last loaded its settings, so sshd may run with other settings than its files hold", file)}
 		}
 	}
 	return nil

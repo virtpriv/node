@@ -111,11 +111,6 @@ type AptBaseline struct {
 	Sources, Updates, Proxy error
 }
 
-// CheckAptBaseline runs the preflight's three apt checks. It writes nothing.
-func CheckAptBaseline() AptBaseline {
-	return productionAptHost().baseline()
-}
-
 // ConfigureAptTor is install step 9. It writes vpn's sources file over Tor
 // into vpn's own folder, then vpn's settings file, which switches off apt's
 // plain methods and points apt at that folder, and checks the result with
@@ -474,9 +469,10 @@ type aptTarget struct {
 // aptTargets asks apt for every index it would fetch, each with the file
 // and entry it comes from and the options that weaken its checks.
 // --no-release-info lists sources whose Release file was never fetched. The
-// package caches stay in memory, so apt writes nothing.
-func (h aptHost) aptTargets() ([]aptTarget, error) {
-	out, err := h.run("apt-get", append([]string{"indextargets", "--no-release-info"}, aptCacheInMemory...)...)
+// package caches stay in memory, so apt writes nothing. options are more of
+// apt's own, such as the two that name where it reads its sources.
+func (h aptHost) aptTargets(options ...string) ([]aptTarget, error) {
+	out, err := h.run("apt-get", slices.Concat([]string{"indextargets", "--no-release-info"}, aptCacheInMemory, options)...)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read apt's list of sources: %w", err)
 	}
@@ -966,14 +962,26 @@ func (h aptHost) checkUpdates(settings aptSettingFiles) error {
 	// timer starts again after a restart, and only a running one starts the
 	// job before it. The job's own units have no install section, so they
 	// are never enabled, but a masked one never runs.
-	units := append(slices.Clone(system.AptTimers), debianAptJobUnits...)
-	states, err := h.run("systemctl", append([]string{"show", "--property=" + system.AptTimerProperties + ",ExecStart,DropInPaths,NeedDaemonReload"}, units...)...)
+	states, err := h.run("systemctl", append([]string{"show", "--property=" + system.AptTimerProperties + ",ExecStart,FragmentPath,DropInPaths,NeedDaemonReload"}, nightlyUnits...)...)
 	if err != nil {
 		f.add("cannot read the nightly update timers: %v", err)
 	} else {
 		parsed := system.ParseUnitProperties(states)
 		starts := jobStarts(states)
+		// named are the units a finding already names with their files.
+		named := map[string]bool{}
+		// A masked unit never runs, and no command switches it on before
+		// the mask is taken off.
+		for _, unit := range nightlyUnits {
+			if strings.HasPrefix(parsed[unit]["UnitFileState"], "masked") {
+				f.addLine("The nightly update is switched off.", "found %s switched off, which stops the nightly updates", unit)
+				named[unit] = true
+			}
+		}
 		for _, timer := range system.AptTimers {
+			if named[timer] {
+				continue
+			}
 			switch state, err := system.JudgeAptTimer(parsed[timer]); {
 			case err != nil:
 				f.add("%v", cannotRead("systemctl", err))
@@ -984,12 +992,18 @@ func (h aptHost) checkUpdates(settings aptSettingFiles) error {
 			}
 		}
 		const changed = "A file changes how the nightly update runs."
-		// named are the units whose start line finding names their files.
-		named := map[string]bool{}
-		for _, unit := range debianAptJobUnits {
-			if strings.HasPrefix(parsed[unit]["UnitFileState"], "masked") {
-				f.addLine("The nightly update is switched off.", "found %s switched off, which stops the nightly updates", unit)
+		// A whole unit file in another folder takes the place of Debian's,
+		// with no settings file beside it and no reload asked. systemd names
+		// the file it loaded. One written since is seen once systemd has
+		// loaded it.
+		for _, unit := range nightlyUnits {
+			if file := parsed[unit]["FragmentPath"]; !named[unit] && file != debianUnitFolder+unit {
+				f.addLine(changed, "found %s loaded from %q, where Debian's own file is %s. A unit file in another place can stop or move the nightly updates", unit, file, debianUnitFolder+unit)
 				named[unit] = true
+			}
+		}
+		for _, unit := range debianAptJobUnits {
+			if named[unit] {
 				continue
 			}
 			if got := starts[unit]; !slices.Equal(got, []string{debianAptJobStart[unit]}) {
@@ -1008,7 +1022,7 @@ func (h aptHost) checkUpdates(settings aptSettingFiles) error {
 		// not counted. While systemd asks for a reload, after a unit file
 		// changed or a unit was switched on or off without one, its answer
 		// for a unit is not the unit's files.
-		for _, unit := range units {
+		for _, unit := range nightlyUnits {
 			if named[unit] {
 				continue
 			}
@@ -1110,6 +1124,9 @@ func nightlyVerdict(settings aptSettingFiles, dump []aptSetting) error {
 	}
 	return f.err("undo", aptFixUpdates)
 }
+
+// debianUnitFolder is where Debian's packages put their unit files.
+const debianUnitFolder = "/usr/lib/systemd/system/"
 
 // debianAptJobStart is the one command each of the nightly job's services
 // starts in Debian's apt package.
@@ -1229,6 +1246,23 @@ func (h aptHost) configureAptTor(write func(string, []byte, os.FileMode) error) 
 	if err != nil {
 		return err
 	}
+	// vpn's folder and its sources file come first. apt does not read them
+	// yet.
+	if err := h.writeVPNSources(write, debianComponentsOf(targets)); err != nil {
+		return err
+	}
+	// The switch, in one write. Before it apt is as the earlier steps left
+	// it. After it apt's plain methods are off and it reads vpn's sources
+	// alone.
+	if err := write(paths.AptTor, []byte(aptTorSettings), 0o644); err != nil {
+		return err
+	}
+	return h.verifyAptTor()
+}
+
+// debianComponentsOf picks, from apt's list of sources, the components of
+// Debian's own that the machine uses, or main alone when it lists none.
+func debianComponentsOf(targets []aptTarget) []string {
 	var components []string
 	for _, c := range debianComponents {
 		for _, t := range targets {
@@ -1241,9 +1275,12 @@ func (h aptHost) configureAptTor(write func(string, []byte, os.FileMode) error) 
 	if len(components) == 0 {
 		components = []string{"main"}
 	}
+	return components
+}
 
-	// vpn's folder and its sources file come first. apt does not read them
-	// yet.
+// writeVPNSources makes vpn's folder of sources and writes vpn's sources
+// file into it, with the components given.
+func (h aptHost) writeVPNSources(write func(string, []byte, os.FileMode) error, components []string) error {
 	folder := h.path(paths.AptSourcesDir)
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return err
@@ -1254,16 +1291,7 @@ func (h aptHost) configureAptTor(write func(string, []byte, os.FileMode) error) 
 	if err := files.Sync(filepath.Dir(folder)); err != nil {
 		return err
 	}
-	if err := write(paths.AptSources, []byte(vpnDebianSources(components)), 0o644); err != nil {
-		return err
-	}
-	// The switch, in one write. Before it apt is as the earlier steps left
-	// it. After it apt's plain methods are off and it reads vpn's sources
-	// alone.
-	if err := write(paths.AptTor, []byte(aptTorSettings), 0o644); err != nil {
-		return err
-	}
-	return h.verifyAptTor()
+	return write(paths.AptSources, []byte(vpnDebianSources(components)), 0o644)
 }
 
 // CheckAptThroughTor is the fact "apt reaches Debian through Tor only",
@@ -1272,9 +1300,9 @@ func CheckAptThroughTor() error {
 	return productionAptHost().verifyAptTor()
 }
 
-// verifyAptTor checks the step's result with apt's own answers. Only vpn's
-// two Tor sources are listed, the plain methods are off, no other program
-// serves a method, and no proxy is set but vpn's.
+// verifyAptTor checks the step's result with apt's own answers. vpn's two
+// Tor sources are listed and nothing else, the plain methods are off, no
+// other program serves a method, and no proxy is set but vpn's.
 func (h aptHost) verifyAptTor() error {
 	fail := func(setting string) error {
 		return fmt.Errorf("apt would not reach deb.debian.org through Tor (%s)", setting)
@@ -1283,10 +1311,20 @@ func (h aptHost) verifyAptTor() error {
 	if err != nil {
 		return err
 	}
+	listed := map[string]bool{}
 	for _, t := range targets {
 		uri := strings.TrimSuffix(t.uri, "/")
 		if t.file != paths.AptSources || (uri != aptDebianMain && uri != aptDebianSecurity) {
 			return fail(t.file + " " + uri)
+		}
+		listed[uri] = true
+	}
+	// With vpn's sources file gone or cut short apt lists nothing else, and
+	// no fix arrives from the archive that is missing.
+	for _, uri := range []string{aptDebianMain, aptDebianSecurity} {
+		if !listed[uri] {
+			return shown{line: "apt has lost vpn's list of Debian's sources.",
+				err: fmt.Errorf("found no source for %s in %s, where vpn lists it, so no update arrives from it", uri, paths.AptSources)}
 		}
 	}
 	dump, err := h.aptDump()

@@ -162,6 +162,62 @@ func TestRootOwnerSudoRefusesChangedPolicyWithoutOverwriting(t *testing.T) {
 	}
 }
 
+// Put back writes vpn's rule over a changed one, which the install refuses
+// to do. A missing rule, other bytes and another mode all count as changed,
+// vpn's own rule does not. A rule visudo refuses leaves the file as it was.
+func TestRootPutBackWritesOverAChangedSudoRule(t *testing.T) {
+	requireLinuxRoot(t)
+	path := filepath.Join(t.TempDir(), "vpn")
+	accept := func(string, ...string) (string, error) { return "", nil }
+	state := func() (bool, string) {
+		t.Helper()
+		changed, err := sudoRuleChanged(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(path)
+		return changed, string(data)
+	}
+	if changed, _ := state(); !changed {
+		t.Fatal("a missing rule does not count as changed")
+	}
+	other := strings.Replace(operatorSudoPolicy, "!rootpw", " rootpw", 1)
+	if err := os.WriteFile(path, []byte(other), 0o440); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := state(); !changed {
+		t.Fatal("a rule with other bytes does not count as changed")
+	}
+	refusal := errors.New("visudo refuses")
+	err := putBackOperatorSudo(path, func(string, ...string) (string, error) { return "", refusal })
+	if _, data := state(); !errors.Is(err, refusal) || data != other {
+		t.Fatalf("a refused rule gave %v and left %q", err, data)
+	}
+	if err := putBackOperatorSudo(path, accept); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if changed, data := state(); err != nil || changed || data != operatorSudoPolicy || info.Mode().Perm() != 0o440 {
+		t.Fatalf("after the put back the rule is changed %v, mode %v: %q", changed, info.Mode(), data)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := state(); !changed {
+		t.Fatal("a rule with another mode does not count as changed")
+	}
+	// A folder others can write to is refused, and the rule left as it is.
+	if err := os.Chmod(filepath.Dir(path), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := putBackOperatorSudo(path, accept); err == nil {
+		t.Fatal("wrote a rule into a folder others can write to")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("the rule in that folder was written: %v, %v", info.Mode(), err)
+	}
+}
+
 func TestOwnerSudoRuleWithNativeParser(t *testing.T) {
 	visudo, err := exec.LookPath("visudo")
 	if err != nil {

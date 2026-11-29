@@ -82,13 +82,41 @@ func (s *Store) markStarted(id string) (Record, kind, error) {
 // the runner's sink: it gets the list, then each step's start and end. A job
 // cannot be stopped, so its context never ends.
 func (c *runCtx) steps(list ...steps.Step) error {
+	c.list(list)
+	return steps.Run(context.Background(), list, c).Err
+}
+
+// each runs steps that do not lean on one another, through the same runner
+// and with the same record and log. Every step is tried: a failed one does
+// not end the rest, and each step's own error comes back in its place.
+func (c *runCtx) each(list ...steps.Step) []error {
+	c.list(list)
+	errs := make([]error, len(list))
+	for i := range list {
+		errs[i] = steps.Run(context.Background(), list[i:i+1], stepAt{c, i}).Err
+	}
+	return errs
+}
+
+// list puts the steps' names into the record.
+func (c *runCtx) list(list []steps.Step) {
 	r := c.r
 	for _, s := range list {
 		r.Steps = append(r.Steps, s.Name)
 	}
 	r.StepStarts, r.StepEnds = make([]time.Time, len(list)), make([]time.Time, len(list))
-	return steps.Run(context.Background(), list, c).Err
 }
+
+// stepAt is the job as the sink of a run of one step, which is step i of the
+// job's list.
+type stepAt struct {
+	c *runCtx
+	i int
+}
+
+func (s stepAt) Begin(int) error                             { return s.c.Begin(s.i) }
+func (s stepAt) End(_ int, o steps.Outcome, err error) error { return s.c.End(s.i, o, err) }
+func (s stepAt) Log(_ int, text string)                      { s.c.Log(s.i, text) }
 
 // Begin, End and Log make the job the shared runner's sink.
 

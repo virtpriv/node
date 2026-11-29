@@ -92,13 +92,14 @@ type restoredJobsMsg struct {
 	jobs map[string]api.Job
 }
 
-// restoreSystemJobsCmd reads the newest Update Packages, Reboot and service
-// job, so a TUI opened during or after one shows it.
+// restoreSystemJobsCmd reads the newest Update Packages, Reboot, service and
+// Put back job, so a TUI opened during one shows it, and after one of the
+// first three its result.
 func restoreSystemJobsCmd(c *ScreenContext) tea.Cmd {
 	runner := c.jobs()
 	return func() tea.Msg {
 		found := map[string]api.Job{}
-		for _, kind := range []string{api.KindPackageUpdate, api.KindReboot, api.KindServiceAction} {
+		for _, kind := range []string{api.KindPackageUpdate, api.KindReboot, api.KindServiceAction, api.KindPutBack} {
 			if j, ok, err := runner.Latest(kind); err == nil && ok && jobVisible(j, time.Now()) {
 				found[kind] = j
 			}
@@ -132,6 +133,14 @@ func (m *Model) restoreSystemJobs(msg restoredJobsMsg) tea.Cmd {
 			s.rebootPending = attempt
 			cmds = append(cmds, watchRebootCmd(s, attempt))
 		}
+	}
+	// A finished Put back is not put on the screen again. The Promises
+	// card is read anew and says what stands, and with nothing left to put
+	// back no newer job could take an old sentence away.
+	if j, ok := msg.jobs[api.KindPutBack]; ok && s.putBackPending == nil && !j.Finished() {
+		attempt := &putBackAttempt{updates: m.screenCtx.jobs().Watch(j.ID)}
+		s.putBackPending = attempt
+		cmds = append(cmds, watchPutBackCmd(s, attempt))
 	}
 	if j, ok := msg.jobs[api.KindServiceAction]; ok && s.svcPending == nil && s.svcResult == "" {
 		if request, err := app.ServiceRequestOf(j); err == nil {

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -187,6 +188,20 @@ func (s StatusSnapshot) SystemWarning() bool {
 		}
 	}
 	return len(PromiseWarnings(s.Promises.Value)) > 0
+}
+
+// PutBackSteps is what Put back would do for the warnings, each step once,
+// in the answer's order.
+func PutBackSteps(p api.PromiseFacts) []api.PutBackStep {
+	var steps []api.PutBackStep
+	for _, f := range PromiseWarnings(p) {
+		for _, step := range f.PutBack {
+			if !slices.ContainsFunc(steps, func(s api.PutBackStep) bool { return s.ID == step.ID }) {
+				steps = append(steps, step)
+			}
+		}
+	}
+	return steps
 }
 
 // PromiseWarnings are the facts that do not hold or cannot be told, in the

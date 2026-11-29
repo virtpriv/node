@@ -60,8 +60,10 @@ type SystemHomeScreen struct {
 	btnIdx    int
 	focusZone int
 	svcCursor int
-	// cardBtnIdx is the focused button of the Promises card.
-	cardBtnIdx int
+	// cardBtn is the focused button of the Promises card. The focus is kept
+	// by button, not by its place in the row, since a read can put Put back
+	// before it.
+	cardBtn promiseBtn
 
 	// Confirmed service identity is independent of the cursor.
 	svcConfirm *servicecontrol.Request
@@ -80,6 +82,8 @@ type SystemHomeScreen struct {
 	rebootPending  *rebootAttempt
 	rebootResult   string
 	rebootAccepted bool
+	putBackPending *putBackAttempt
+	putBackResult  string
 }
 
 func NewSystemHomeScreen(
@@ -120,7 +124,10 @@ func (s *SystemHomeScreen) HandleKey(
 	}
 	card := promiseButtons(s.ctx.Status)
 	s.focusZone = s.zone()
-	s.cardBtnIdx = max(min(s.cardBtnIdx, len(card)-1), 0)
+	cardIdx, _ := s.cardButton(card)
+	if s.focusZone == sysHomeZoneCard {
+		s.cardBtn = card[cardIdx]
+	}
 
 	switch keyStr {
 	case "ctrl+c":
@@ -131,8 +138,8 @@ func (s *SystemHomeScreen) HandleKey(
 			s.btnIdx--
 			return s, nil
 		}
-		if s.focusZone == sysHomeZoneCard && s.cardBtnIdx > 0 {
-			s.cardBtnIdx--
+		if s.focusZone == sysHomeZoneCard && cardIdx > 0 {
+			s.cardBtn = card[cardIdx-1]
 			return s, nil
 		}
 		return s, emitFocusSidebar
@@ -141,8 +148,8 @@ func (s *SystemHomeScreen) HandleKey(
 			s.btnIdx < maxBtn {
 			s.btnIdx++
 		}
-		if s.focusZone == sysHomeZoneCard && s.cardBtnIdx < len(card)-1 {
-			s.cardBtnIdx++
+		if s.focusZone == sysHomeZoneCard && cardIdx < len(card)-1 {
+			s.cardBtn = card[cardIdx+1]
 		}
 		return s, nil
 	case "up":
@@ -203,7 +210,9 @@ func (s *SystemHomeScreen) HandleKey(
 		return s, emitFocusSidebar
 	case "enter":
 		if s.focusZone == sysHomeZoneCard {
-			switch card[s.cardBtnIdx] {
+			switch card[cardIdx] {
+			case promiseBtnPutBack:
+				return s, s.startPutBack()
 			case promiseBtnCheckAgain:
 				if !s.ctx.PromisesAsking {
 					return s, requestPromisesCmd
@@ -234,13 +243,27 @@ func (s *SystemHomeScreen) HandleKey(
 }
 
 // zone is the zone that has the focus. The card's buttons come and go with
-// the answers, and a card that went away under the focus leaves it on the
-// top row.
+// the answers, and a card that has no button left for the focus leaves it on
+// the top row.
 func (s *SystemHomeScreen) zone() int {
-	if s.focusZone == sysHomeZoneCard && len(promiseButtons(s.ctx.Status)) == 0 {
-		return sysHomeZoneButtons
+	if s.focusZone == sysHomeZoneCard {
+		if _, ok := s.cardButton(promiseButtons(s.ctx.Status)); !ok {
+			return sysHomeZoneButtons
+		}
 	}
 	return s.focusZone
+}
+
+// cardButton is the place in the row of the card's focused button. When
+// that button went away under the focus, the focus goes to one that writes
+// nothing, never to Put back: Enter must not start a change the owner did
+// not move to. With no such button the card has no focus.
+func (s *SystemHomeScreen) cardButton(card []promiseBtn) (int, bool) {
+	if i := slices.Index(card, s.cardBtn); i >= 0 {
+		return i, true
+	}
+	i := slices.IndexFunc(card, func(b promiseBtn) bool { return b != promiseBtnPutBack })
+	return max(i, 0), i >= 0
 }
 
 // moveZone moves the focus one zone down (1) or up (-1) the screen's order,
@@ -258,7 +281,9 @@ func (s *SystemHomeScreen) moveZone(step int) bool {
 		case sysHomeZoneButtons:
 			s.btnIdx = 0
 		case sysHomeZoneCard:
-			s.cardBtnIdx = 0
+			// Moving to the card is the owner's own choice of its first
+			// button.
+			s.cardBtn = promiseButtons(s.ctx.Status)[0]
 		case sysHomeZoneServices:
 			// Coming up from the card lands on the last service.
 			s.svcCursor = 0
@@ -398,6 +423,22 @@ func (s *SystemHomeScreen) View(
 		headerLines = append(headerLines, strings.Split(result, "\n")...)
 		headerLines = append(headerLines, "")
 	}
+	// A running put back shows on its button. Without the button, as in a
+	// second TUI whose read offers nothing by then, a line says so.
+	putBackText := s.putBackResult
+	if s.putBackPending != nil {
+		putBackText = ""
+		if !slices.Contains(promiseButtons(status), promiseBtnPutBack) {
+			putBackText = "Putting back..."
+		}
+	}
+	if putBackText != "" {
+		result := lipgloss.NewStyle().Width(max(1, w-5)).Render(theme.PlainText(putBackText))
+		for _, line := range strings.Split(result, "\n") {
+			headerLines = append(headerLines, " "+line)
+		}
+		headerLines = append(headerLines, "")
+	}
 	header := strings.Join(headerLines, "\n")
 	headerH := strings.Count(header, "\n") + 1
 
@@ -497,7 +538,7 @@ func (s *SystemHomeScreen) View(
 
 	// Promises card, shown only while it has something to say.
 	if status != nil {
-		if lines := promisesLines(status); len(lines) > 0 {
+		if lines := promisesLines(status, boxW-3); len(lines) > 0 {
 			midLines = append(midLines,
 				"  "+border.Render("┌"+strings.Repeat("─", boxW-2)+"┐"),
 				"  "+border.Render("│")+pad(titleStyle.Render(" Promises"), boxW-2)+border.Render("│"))
@@ -505,7 +546,8 @@ func (s *SystemHomeScreen) View(
 				midLines = append(midLines, "  "+border.Render("│")+pad(clampLine(" "+line, boxW-2), boxW-2)+border.Render("│"))
 			}
 			if buttons := promiseButtons(status); len(buttons) > 0 {
-				row := renderLabelButtons(s.promiseButtonLabels(buttons), s.cardBtnIdx, isFocused && s.focusZone == sysHomeZoneCard)
+				at, _ := s.cardButton(buttons)
+				row := renderLabelButtons(s.promiseButtonLabels(buttons), at, isFocused && s.zone() == sysHomeZoneCard)
 				for _, r := range strings.Split(row, "\n") {
 					midLines = append(midLines, "  "+border.Render("│")+pad(clampLine(r, boxW-2), boxW-2)+border.Render("│"))
 				}
@@ -614,9 +656,10 @@ func (s *SystemHomeScreen) HelpBindings() []key.Binding {
 	}
 	if s.zone() == sysHomeZoneCard {
 		card := promiseButtons(s.ctx.Status)
-		i := min(s.cardBtnIdx, len(card)-1)
+		i, _ := s.cardButton(card)
 		bindings := append(buttonNav(i), bind(theme.KeyUp, "services", "up"), kEnter, kQuit)
-		if card[i] == promiseBtnCheckAgain && s.ctx.PromisesAsking {
+		if card[i] == promiseBtnCheckAgain && s.ctx.PromisesAsking ||
+			card[i] == promiseBtnPutBack && s.putBackPending != nil {
 			return withoutEnter(bindings)
 		}
 		return bindings
@@ -733,8 +776,8 @@ func promiseLine(warnings []api.PromiseFact, promise string) (api.PromiseFact, b
 // line below. Then the sentences that name the button to press. The card
 // never repeats a control System already has. A late nightly run names
 // Update Packages, a late restart names Reboot, and a stopped Tor's line
-// names Services.
-func promisesLines(status *statusSnapshot) []string {
+// names Services. room is the width a sentence has on the card.
+func promisesLines(status *statusSnapshot, room int) []string {
 	warnings := app.PromiseWarnings(status.Promises.Value)
 	var lines, sentences []string
 	for _, p := range promiseHeadlines {
@@ -760,7 +803,10 @@ func promisesLines(status *statusSnapshot) []string {
 	}
 	// Check again is named only while asking again can change an answer.
 	again := slices.ContainsFunc(warnings, func(f api.PromiseFact) bool { return f.Answer == api.FactCannotTell && !f.Stands })
+	steps := app.PutBackSteps(status.Promises.Value)
 	switch buttons := promiseButtons(status); {
+	case len(steps) > 0:
+		sentences = append(sentences, putBackSentence(steps, room))
 	case again:
 		sentences = append(sentences, "Select Check again to ask now.")
 	case slices.Contains(buttons, promiseBtnDetails):
@@ -778,12 +824,14 @@ func promisesLines(status *statusSnapshot) []string {
 type promiseBtn int
 
 const (
-	promiseBtnCheckAgain promiseBtn = iota
+	promiseBtnPutBack promiseBtn = iota
+	promiseBtnCheckAgain
 	promiseBtnDetails
 )
 
 // promiseButtons are the card's buttons, each shown only while a warning
-// offers it: Check again while vpn could not check a fact, Details while a
+// offers it: Put back while a warning is a change of vpn's own files or
+// states, Check again while vpn could not check a fact, Details while a
 // warning has more to show than its line or stands behind another warning
 // of its promise, where the card does not show it.
 func promiseButtons(status *statusSnapshot) []promiseBtn {
@@ -803,6 +851,9 @@ func promiseButtons(status *statusSnapshot) []promiseBtn {
 		details = details || len(f.Details) > 0
 	}
 	var buttons []promiseBtn
+	if len(app.PutBackSteps(status.Promises.Value)) > 0 {
+		buttons = append(buttons, promiseBtnPutBack)
+	}
 	if checkAgain {
 		buttons = append(buttons, promiseBtnCheckAgain)
 	}
@@ -816,6 +867,11 @@ func (s *SystemHomeScreen) promiseButtonLabels(buttons []promiseBtn) []string {
 	labels := make([]string, len(buttons))
 	for i, b := range buttons {
 		switch b {
+		case promiseBtnPutBack:
+			labels[i] = "Put back"
+			if s.putBackPending != nil {
+				labels[i] = "Putting back..."
+			}
 		case promiseBtnCheckAgain:
 			labels[i] = "Check again"
 			if s.ctx.PromisesAsking {

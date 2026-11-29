@@ -52,6 +52,9 @@ const (
 	KindServiceAction    = "service-action"
 	KindReboot           = "reboot"
 	KindSSHPasswordLogin = "ssh-password-login"
+	// KindPutBack writes vpn's own files and switches vpn's own states back
+	// to what this release leaves, for the warnings of the promise facts.
+	KindPutBack = "put-back"
 
 	// KindNodeUpdate is a Node Update seen from outside. Its work keeps its
 	// own service and record in the update folder.
@@ -182,6 +185,19 @@ type SSHPasswordLoginParams struct {
 	PasswordAuthDisabled bool `json:"password_auth_disabled"`
 }
 
+// PutBackParams names what to put back, by the IDs a read of the promise
+// facts gave. vpnd takes each from its own closed list, and writes only
+// where vpn's own file or state is changed at that moment.
+type PutBackParams struct {
+	Steps []string `json:"steps"`
+}
+
+// PutBackResult names what was put back and stayed. A step whose file or
+// state was as vpn leaves it by then is not in it.
+type PutBackResult struct {
+	Done []string `json:"done,omitempty"`
+}
+
 // PrepareUpdateParams selects a release for verification and review.
 type PrepareUpdateParams struct {
 	Version string `json:"version"`
@@ -224,6 +240,20 @@ type PromiseFact struct {
 	Line    string   `json:"line,omitempty"`
 	Details []string `json:"details,omitempty"`
 	Stands  bool     `json:"stands,omitempty"`
+	// PutBack is what Put back would do for this fact. It is empty while
+	// the change is not one of vpn's own files or states.
+	PutBack []PutBackStep `json:"put_back,omitempty"`
+}
+
+// PutBackSSHFile is the step that writes vpn's SSH settings file. It writes
+// the file as the install does, with password login on.
+const PutBackSSHFile = "ssh-file"
+
+// PutBackStep is one thing Put back does. What ends the card's sentence
+// "Select Put back to".
+type PutBackStep struct {
+	ID   string `json:"id"`
+	What string `json:"what"`
 }
 
 // A fact's answers. FactCannotTell is a question vpn could not ask or whose

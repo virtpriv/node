@@ -117,6 +117,29 @@ var kinds = map[string]kind{
 			return nil, host.RebuildSSHHardeningConfig(p.PasswordAuthDisabled)
 		},
 	},
+	api.KindPutBack: {
+		accept: func(raw json.RawMessage) (string, json.RawMessage, error) {
+			var p api.PutBackParams
+			if err := decode(raw, &p); err != nil {
+				return "", nil, err
+			}
+			if err := host.CheckPutBack(p.Steps); err != nil {
+				return "", nil, err
+			}
+			keep, err := json.Marshal(p)
+			return "Put back", keep, err
+		},
+		run: func(c *runCtx, raw json.RawMessage) (any, error) {
+			var p api.PutBackParams
+			if err := decode(raw, &p); err != nil {
+				return nil, err
+			}
+			// Which of vpn's own files and states are changed is asked again
+			// at the write, in host. The request only names what to look at.
+			done, err := host.PutBack(p.Steps, c.each)
+			return api.PutBackResult{Done: done}, err
+		},
+	},
 }
 
 // Validate checks a start request in vpnd. It returns the job's title, the

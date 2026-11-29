@@ -22,7 +22,8 @@ import (
 // One read asks every fact behind vpn's promises to owners, side by side,
 // for System. It changes nothing on the machine. The read waits 80 seconds,
 // after which a question still open answers "cannot tell" and runs on to its
-// programs' own limits. The connection has 90.
+// programs' own limits. Then it waits up to 8 more for what Put back would
+// do under the answers that do not hold. The connection has 90.
 //
 // A read starts some forty programs as root, so one runs at a time. A
 // caller that arrives during a read waits for it and then asks again, since
@@ -96,6 +97,9 @@ func promiseFacts(w host.Watch) api.PromiseFacts {
 		}
 		result.Facts[i] = api.PromiseFact{ID: f.ID, Promise: string(f.Promise),
 			Answer: string(f.Answer), Line: f.Line, Details: details, Stands: f.Stands}
+		for _, p := range f.PutBack {
+			result.Facts[i].PutBack = append(result.Facts[i].PutBack, api.PutBackStep{ID: p.ID, What: p.What})
+		}
 	}
 	if raw, err := json.Marshal(result); err != nil || len(raw) > maxAnswerBytes {
 		for i := range result.Facts {

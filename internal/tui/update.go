@@ -329,6 +329,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.startReboot(msg)
 	case rebootResultMsg:
 		return m, m.completeReboot(msg)
+	case putBackRequestMsg:
+		return m, m.startPutBack(msg)
+	case putBackResultMsg:
+		return m, m.completePutBack(msg)
 	case packageUpdateRequestMsg:
 		return m, m.startPackageUpdate(msg)
 	case packageUpdateResultMsg:

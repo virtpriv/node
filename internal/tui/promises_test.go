@@ -16,6 +16,14 @@ func promiseFact(promise, answer, line string, details ...string) api.PromiseFac
 	return api.PromiseFact{ID: line, Promise: promise, Answer: answer, Line: line, Details: details}
 }
 
+// ownChange is a warning vpn can put back, by the named steps.
+func ownChange(f api.PromiseFact, steps ...string) api.PromiseFact {
+	for _, id := range steps {
+		f.PutBack = append(f.PutBack, api.PutBackStep{ID: id, What: "do " + id})
+	}
+	return f
+}
+
 func promisesStatus(facts ...api.PromiseFact) *app.StatusSnapshot {
 	return &app.StatusSnapshot{
 		Services: map[string]app.Observation[bool]{"tor": freshStatus(true)},
@@ -48,13 +56,13 @@ func TestPromisesCardShowsOneFactAPromise(t *testing.T) {
 			t.Errorf("%s shows %q, want %q", promise, got.Line, want)
 		}
 	}
-	lines := plainLines(promisesLines(status))
+	lines := plainLines(promisesLines(status, 59))
 	for _, hidden := range []string{"ssh unknown", "fixes second"} {
 		if slices.Contains(lines, hidden) {
 			t.Errorf("the card shows %q, a second line under its promise", hidden)
 		}
 	}
-	if got := promisesLines(promisesStatus(promiseFact(api.PromiseSSH, api.FactHolds, ""))); len(got) != 0 {
+	if got := promisesLines(promisesStatus(promiseFact(api.PromiseSSH, api.FactHolds, "")), 59); len(got) != 0 {
 		t.Fatalf("a card with no warning: %q", got)
 	}
 	// A warning sets the sidebar's dot, a read that never answered sets none.
@@ -63,9 +71,10 @@ func TestPromisesCardShowsOneFactAPromise(t *testing.T) {
 	}
 }
 
-// Check again is offered while a fact could not be checked, Details while a
-// warning has more to show than its line. A warning the card does not show,
-// behind another of its promise, is reached through Details too.
+// Put back is offered while a warning is a change of vpn's own, Check again
+// while a fact could not be checked, Details while a warning has more to show
+// than its line. A warning the card does not show, behind another of its
+// promise, is reached through Details too.
 func TestPromisesCardButtons(t *testing.T) {
 	bare := promiseFact(api.PromiseFixes, api.FactDoesNotHold, "bare")
 	for _, tc := range []struct {
@@ -78,6 +87,9 @@ func TestPromisesCardButtons(t *testing.T) {
 		{"a finding", []api.PromiseFact{promiseFact(api.PromiseFixes, api.FactDoesNotHold, "found", "words")}, []promiseBtn{promiseBtnDetails}},
 		{"could not check", []api.PromiseFact{promiseFact(api.PromiseFixes, api.FactCannotTell, "unknown", "words")}, []promiseBtn{promiseBtnCheckAgain, promiseBtnDetails}},
 		{"a second warning of one promise", []api.PromiseFact{bare, promiseFact(api.PromiseFixes, api.FactDoesNotHold, "bare too")}, []promiseBtn{promiseBtnDetails}},
+		{"vpn's own change", []api.PromiseFact{ownChange(bare, "a")}, []promiseBtn{promiseBtnPutBack}},
+		{"vpn's own change beside a fact not checked", []api.PromiseFact{ownChange(bare, "a"), promiseFact(api.PromiseSSH, api.FactCannotTell, "unknown", "words")},
+			[]promiseBtn{promiseBtnPutBack, promiseBtnCheckAgain, promiseBtnDetails}},
 	} {
 		if got := promiseButtons(promisesStatus(tc.facts...)); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: buttons %v, want %v", tc.name, got, tc.want)
@@ -93,7 +105,7 @@ func TestPromisesCardNamesTheButtonThatHelps(t *testing.T) {
 	stands.Stands = true
 	passing := promiseFact(api.PromiseFixes, api.FactCannotTell, "passing", "words")
 	last := func(facts ...api.PromiseFact) string {
-		lines := plainLines(promisesLines(promisesStatus(facts...)))
+		lines := plainLines(promisesLines(promisesStatus(facts...), 59))
 		return lines[len(lines)-1]
 	}
 	if last(stands) == last(passing) || last(stands, passing) != last(passing) {
@@ -101,6 +113,175 @@ func TestPromisesCardNamesTheButtonThatHelps(t *testing.T) {
 	}
 	if got := promiseButtons(promisesStatus(stands)); !slices.Contains(got, promiseBtnCheckAgain) {
 		t.Fatalf("buttons %v", got)
+	}
+}
+
+// While Put back can help, the card names it before the other buttons. It
+// names what Put back does for one change and for two, and counts them when
+// there are more or when the names would not fit the card's line.
+func TestPromisesCardNamesPutBackFirst(t *testing.T) {
+	const room = 59
+	found := promiseFact(api.PromiseFixes, api.FactDoesNotHold, "found", "words")
+	passing := promiseFact(api.PromiseSSH, api.FactCannotTell, "passing", "words")
+	last := func(facts ...api.PromiseFact) string {
+		lines := plainLines(promisesLines(promisesStatus(facts...), room))
+		return lines[len(lines)-1]
+	}
+	one, two, three := last(ownChange(found, "a")), last(ownChange(found, "a", "b")), last(ownChange(found, "a", "b", "c"))
+	if one == last(found) || one != last(ownChange(found, "a"), passing) {
+		t.Fatalf("sentences %q, %q and %q", one, last(found), last(ownChange(found, "a"), passing))
+	}
+	if one == two || two == three || !strings.Contains(two, "do a") || !strings.Contains(two, "do b") || strings.Contains(three, "do a") {
+		t.Fatalf("sentences %q, %q and %q", one, two, three)
+	}
+	// The same step under two facts is one change.
+	if got := last(ownChange(found, "a"), ownChange(passing, "a")); got != one {
+		t.Fatalf("one step under two facts reads %q, want %q", got, one)
+	}
+	long := strings.Repeat("a long name ", 3)
+	wide := last(ownChange(found, long, long+"too"))
+	if strings.Contains(wide, long) || len([]rune(wide)) > room {
+		t.Fatalf("a sentence too wide for the card: %q", wide)
+	}
+}
+
+// Put back starts one job with the steps the card's warnings name, each
+// once. A second press starts nothing while it runs. The answers in hand are
+// older than the change from then on, and the facts are read again when it
+// ends. An outcome vpn does not know is not worded as any other.
+func TestPutBackStartsOneJobWithWhatTheCardNames(t *testing.T) {
+	status := promisesStatus(
+		ownChange(promiseFact(api.PromiseFixes, api.FactDoesNotHold, "fixes", "words"), "a", "b"),
+		ownChange(promiseFact(api.PromiseSSH, api.FactCannotTell, "ssh"), "b", "c"),
+		promiseFact(api.PromiseWayIn, api.FactDoesNotHold, "others", "words"))
+	m, s := systemHomeFixture(t, status)
+	fake := &fakeJobs{}
+	m.screenCtx.Jobs = fake
+	press(&m, tea.KeyDown)
+	press(&m, tea.KeyDown)
+	request := press(&m, tea.KeyEnter)
+	if request == nil {
+		t.Fatal("Put back sent nothing")
+	}
+	if press(&m, tea.KeyEnter) != nil || fake.calls != 0 {
+		t.Fatal("a second press queued another request before the first was sent")
+	}
+	msg := request()
+	watch := statusUpdate(&m, msg)
+	if watch == nil || fake.calls != 1 || fake.kinds[0] != api.KindPutBack {
+		t.Fatalf("started %d jobs of the kinds %v", fake.calls, fake.kinds)
+	}
+	if got := fake.params[0].(api.PutBackParams).Steps; !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("asked to put back %q", got)
+	}
+	if statusUpdate(&m, msg) != nil || press(&m, tea.KeyEnter) != nil || fake.calls != 1 {
+		t.Fatal("a second job started while the first runs")
+	}
+	for _, binding := range s.HelpBindings() {
+		if slices.Contains(binding.Keys(), "enter") {
+			t.Fatal("the help bar offers a key that does nothing")
+		}
+	}
+	if m.screenCtx.Status.Promises.Fresh() {
+		t.Fatal("the answers from before the change still read as fresh")
+	}
+	fake.results <- app.JobUpdate{}
+	if watch = statusUpdate(&m, watch()); watch == nil || s.putBackPending == nil || s.putBackResult != "" {
+		t.Fatalf("a step's update left pending %v and the result %q", s.putBackPending, s.putBackResult)
+	}
+	cause := errors.New("the same words")
+	fake.results <- done(app.JobUnconfirmed, cause)
+	if statusUpdate(&m, watch()) == nil || s.putBackPending != nil || s.putBackResult == "" {
+		t.Fatalf("the end left pending %v and the result %q, or asked no new read", s.putBackPending, s.putBackResult)
+	}
+	if slices.Contains(promiseButtons(m.screenCtx.Status), promiseBtnPutBack) {
+		t.Fatal("the button still offers what the job already acted on")
+	}
+	completed := func(steps string) app.JobUpdate {
+		u := done(app.JobCompleted, nil)
+		u.Job.Result = []byte(`{"done":[` + steps + `]}`)
+		return u
+	}
+	// A put back that failed after it wrote vpn's SSH file has switched
+	// password login on all the same.
+	failedAfter := func(steps string) app.JobUpdate {
+		u := done(app.JobFailed, errors.New("it failed"))
+		u.Job.Result = []byte(`{"done":[` + steps + `]}`)
+		return u
+	}
+	results := map[string]bool{s.putBackResult: true}
+	for _, u := range []app.JobUpdate{
+		completed(``), completed(`"a"`), completed(`"` + api.PutBackSSHFile + `"`), done(app.JobNotStarted, cause), done(app.JobFailed, errors.New("it failed")),
+		failedAfter(`"` + api.PutBackSSHFile + `"`),
+	} {
+		other := NewSystemHomeScreen(m.screenCtx)
+		other.applyPutBackResult(u)
+		results[other.putBackResult] = true
+	}
+	if len(results) != 7 {
+		t.Fatalf("two outcomes read the same: %v", results)
+	}
+}
+
+// A read can add Put back to the card under a focus that stood on another
+// button, and take that button away. The focus stays on its button or goes
+// to one that writes nothing, and with none it leaves the card. Enter never
+// starts a put back the owner did not move to.
+func TestCardFocusNeverSlidesOntoPutBack(t *testing.T) {
+	unknown := promiseFact(api.PromiseSSH, api.FactCannotTell, "unknown", "words")
+	own := ownChange(promiseFact(api.PromiseFixes, api.FactDoesNotHold, "found"), "a")
+	m, s := systemHomeFixture(t, promisesStatus(unknown))
+	fake := &fakeJobs{}
+	m.screenCtx.Jobs = fake
+	press(&m, tea.KeyDown)
+	press(&m, tea.KeyDown)
+	// The focus is on Check again. The next read offers Put back before it.
+	m.screenCtx.Status = promisesStatus(unknown, own)
+	if msg := press(&m, tea.KeyEnter)(); msg != (refreshPromisesMsg{}) {
+		t.Fatalf("Enter on Check again sent %T after Put back joined the row", msg)
+	}
+	// Check again goes, Details stays: the focus goes to Details.
+	m.screenCtx.Status = promisesStatus(promiseFact(api.PromiseSSH, api.FactDoesNotHold, "found", "words"), own)
+	if open, ok := press(&m, tea.KeyEnter)().(openTabMsg); !ok || open.Kind != tabPromiseDetails {
+		t.Fatalf("Enter sent %+v, want Details", open)
+	}
+	// Only Put back is left: the card has no focus, and Enter starts nothing.
+	m.screenCtx.Status = promisesStatus(own)
+	if s.zone() == sysHomeZoneCard {
+		t.Fatal("the focus slid onto Put back")
+	}
+	// The help bar and the screen draw without a focused card button.
+	s.HelpBindings()
+	m.viewMain()
+	if cmd := press(&m, tea.KeyEnter); cmd != nil {
+		if _, started := cmd().(putBackRequestMsg); started || s.putBackPending != nil {
+			t.Fatal("Enter started a put back the owner did not move to")
+		}
+	}
+	// Moving down to the card is the owner's own choice of its first button.
+	press(&m, tea.KeyDown)
+	press(&m, tea.KeyDown)
+	if cmd := press(&m, tea.KeyEnter); cmd == nil || s.putBackPending == nil {
+		t.Fatal("Put back did not start after the owner moved to it")
+	}
+}
+
+// A TUI opened while a Put back runs watches it. A finished one is not put
+// on the screen again: the card says what stands now.
+func TestARunningPutBackIsRestoredAtStart(t *testing.T) {
+	m, s := systemHomeFixture(t, promisesStatus())
+	fake := &fakeJobs{}
+	m.screenCtx.Jobs = fake
+	running := api.Job{ID: "j1", Kind: api.KindPutBack, State: api.JobStarted}
+	if cmd := m.restoreSystemJobs(restoredJobsMsg{jobs: map[string]api.Job{api.KindPutBack: running}}); cmd == nil || s.putBackPending == nil || !slices.Equal(fake.watched, []string{"j1"}) {
+		t.Fatalf("a running job left pending %v and watched %v", s.putBackPending, fake.watched)
+	}
+	_, s = systemHomeFixture(t, promisesStatus())
+	failed := api.Job{ID: "j2", Kind: api.KindPutBack, State: api.JobFailed, Error: "it failed"}
+	m.sectionScreens[secSystem] = s
+	m.restoreSystemJobs(restoredJobsMsg{jobs: map[string]api.Job{api.KindPutBack: failed}})
+	if s.putBackPending != nil || s.putBackResult != "" {
+		t.Fatalf("a finished job is back on the screen: %q", s.putBackResult)
 	}
 }
 
