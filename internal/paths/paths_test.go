@@ -9,9 +9,11 @@ import (
 
 func TestLifecycleStateUsesPrivateBoundary(t *testing.T) {
 	for name, path := range map[string]string{
-		"layout version":  LayoutVersion,
-		"install ledger":  InstallStateFile,
-		"password marker": PasswordPendingMarker,
+		"layout version":   LayoutVersion,
+		"install ledger":   InstallStateFile,
+		"password marker":  PasswordPendingMarker,
+		"monero onion key": MoneroRPCOnionKey,
+		"monero onion id":  MoneroRPCOnionID,
 	} {
 		if !strings.HasPrefix(path, PrivateDir+"/") {
 			t.Errorf("%s %q is not below %q", name, path, PrivateDir)

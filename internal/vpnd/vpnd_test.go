@@ -176,11 +176,19 @@ func TestRefusalsBeforeRunning(t *testing.T) {
 	}
 }
 
-// Tor is the one service the owner starts, stops and restarts.
-func TestServiceActionTakesTor(t *testing.T) {
-	title, _, _, err := jobs.Validate(api.KindServiceAction, json.RawMessage(`{"unit":"tor","action":"restart"}`))
-	if err != nil || title != "Restart tor" {
-		t.Fatalf("a restart of Tor: %q, %v", title, err)
+// Tor and monerod are the services the owner starts, stops and restarts.
+func TestServiceActionTakesManagedServices(t *testing.T) {
+	for _, tc := range []struct{ unit, action, want string }{
+		{"tor", "restart", "Restart tor"},
+		{"monerod", "restart", "Restart monerod"},
+		{"monerod", "stop", "Stop monerod"},
+		{"monerod", "start", "Start monerod"},
+	} {
+		params := fmt.Sprintf(`{"unit":%q,"action":%q}`, tc.unit, tc.action)
+		title, _, _, err := jobs.Validate(api.KindServiceAction, json.RawMessage(params))
+		if err != nil || title != tc.want {
+			t.Fatalf("%s: got %q, %v, want %q", params, title, err, tc.want)
+		}
 	}
 }
 

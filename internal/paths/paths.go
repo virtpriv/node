@@ -30,6 +30,18 @@ const (
 	// left them, kept to compare with.
 	FirewallRules = PrivateDir + "/firewall-rules"
 
+	// MoneroRPCOnionKey and MoneroRPCOnionID hold the root-only Ed25519 v3
+	// key and service ID for Monero's Tor RPC hidden service, registered via
+	// Tor's control socket without touching /etc/tor/torrc.
+	MoneroRPCOnionKey = PrivateDir + "/monero-rpc-onion.key"
+	MoneroRPCOnionID  = PrivateDir + "/monero-rpc-onion.id"
+
+	// StateDir is the staging board: root:vpn 0750, holding deliberately
+	// staged non-root-authoritative facts and credentials the TUI reads.
+	StateDir            = VarLibVPN + "/state"
+	StateMoneroRPCPass  = StateDir + "/monero-rpc-pass"
+	StateMoneroRPCOnion = StateDir + "/monero-rpc-onion"
+
 	// InstallBootstrap is a short-lived, root-owned indication that
 	// lifecycle authority is being published. Its name carries the layout
 	// number, so an interruption before the normal private tree exists
@@ -74,6 +86,13 @@ const (
 	// real Tor after a crash. With systemd's defaults it gives up after five
 	// quick tries.
 	TorRestartDropIn = "/etc/systemd/system/tor@default.service.d/90-vpn-restart.conf"
+
+	// TorMoneroOnionDropIn asks systemd to start vpn-monero-onion.service
+	// whenever tor@default.service starts or restarts, re-registering the
+	// detached hidden service without touching /etc/tor/torrc.
+	TorMoneroOnionDropIn = "/etc/systemd/system/tor@default.service.d/95-vpn-monero-onion.conf"
+	MoneroOnionService   = "/etc/systemd/system/vpn-monero-onion.service"
+	MoneroService        = "/etc/systemd/system/monerod.service"
 
 	// vpnd's socket-activated units. The socket node's ownership
 	// and mode (root:vpn 0660, created by systemd before vpnd ever
@@ -167,4 +186,15 @@ const (
 const (
 	VersionCacheDir  = AdminHome + "/.cache/vpn"
 	VersionCacheFile = VersionCacheDir + "/latest-version"
+)
+
+// ── Monero ───────────────────────────────────────────────
+
+const (
+	MoneroBinary     = "/usr/local/bin/monerod"
+	MoneroConfigDir  = "/etc/monero"
+	MoneroConfigFile = MoneroConfigDir + "/monerod.conf"
+	MoneroDataDir    = "/var/lib/monero"
+	MoneroLogDir     = "/var/log/monero"
+	MoneroLogFile    = MoneroLogDir + "/monero.log"
 )

@@ -23,8 +23,15 @@ func TestDecodeSystemStrict(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid config: %v", err)
 	}
-	if cfg.Schema != SystemSchema {
+	if cfg.Schema != SystemSchema || cfg.MoneroEnabled {
 		t.Fatalf("decoded wrong values: %+v", cfg)
+	}
+	cfgEnabled, err := decodeSystem([]byte(`{"schema":2,"monero_enabled":true}`))
+	if err != nil {
+		t.Fatalf("valid monero config: %v", err)
+	}
+	if cfgEnabled.Schema != SystemSchema || !cfgEnabled.MoneroEnabled {
+		t.Fatalf("decoded wrong values: %+v", cfgEnabled)
 	}
 	// The last one is the file a Bitcoin and Lightning node holds. This
 	// release refuses it by its number.
@@ -38,6 +45,8 @@ func TestDecodeSystemStrict(t *testing.T) {
 		"future schema":          `{"schema":3}`,
 		"null schema":            `{"schema":null}`,
 		"wrong schema type":      `{"schema":"2"}`,
+		"null monero_enabled":    `{"schema":2,"monero_enabled":null}`,
+		"wrong monero type":      `{"schema":2,"monero_enabled":"true"}`,
 		"trailing value":         `{"schema":2} {}`,
 		"an earlier node's file": `{"schema":1,"network":"mainnet","bitcoin":"core","lightning":"lnd","prune_size_gb":25,"db_cache_mb":512,"p2p_mode":"tor","p2p_address":"","auto_unlock_enabled":false,"syncthing_enabled":false}`,
 	}

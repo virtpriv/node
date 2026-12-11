@@ -30,6 +30,8 @@ func Unit(service string) string {
 	switch service {
 	case "tor":
 		return "tor@default.service"
+	case "monerod":
+		return "monerod.service"
 	default:
 		return ""
 	}

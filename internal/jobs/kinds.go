@@ -140,6 +140,12 @@ var kinds = map[string]kind{
 			return api.PutBackResult{Done: done}, err
 		},
 	},
+	api.KindMoneroInstall: {
+		accept: noParams("Install Monero"),
+		run: func(c *runCtx, _ json.RawMessage) (any, error) {
+			return nil, host.InstallMonero(c.steps)
+		},
+	},
 }
 
 // Validate checks a start request in vpnd. It returns the job's title, the
