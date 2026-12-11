@@ -7,6 +7,7 @@ import (
 
 	"github.com/virtpriv/node/internal/api"
 	"github.com/virtpriv/node/internal/app"
+	"github.com/virtpriv/node/internal/config"
 )
 
 // ── Screen interface ────────────────────────────────────
@@ -44,6 +45,7 @@ type Screen interface {
 // read the current observation when rendering. No screen owns a second copy.
 
 type ScreenContext struct {
+	Cfg         *config.AppConfig
 	NodeUpdates nodeUpdates
 	// Jobs starts and watches the changes vpnd runs as jobs.
 	Jobs jobRunner
@@ -173,4 +175,16 @@ func (c *ScreenContext) sshAccess() *app.SSHAccess {
 		return c.SSHAccess
 	}
 	return app.NewSSHAccess()
+}
+
+// moneroEnabled reports desired Monero enablement from the loaded config or
+// latest observed snapshot.
+func (c *ScreenContext) moneroEnabled() bool {
+	if c == nil {
+		return false
+	}
+	if c.Status != nil && c.Status.MoneroEnabled {
+		return true
+	}
+	return c.Cfg != nil && c.Cfg.MoneroEnabled
 }

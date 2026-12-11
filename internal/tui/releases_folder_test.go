@@ -32,21 +32,25 @@ func TestUsedReleaseFilesLeaveTheReleasesFolder(t *testing.T) {
 		"bitcoin-31.2-x86_64-linux-gnu.tar.gz",
 		"lnd-linux-amd64-v0.21.8-beta.tar.gz",
 		"syncthing-linux-amd64-v2.1.5.tar.gz",
+		"monero-linux-x64-v0.18.5.5.tar.bz2",
+		"monero-linux-x64-v0.18.9.0.tar.bz2",
 		"SHA256SUMS",
 		"ripsline.asc",
 		"notes.txt",
 	)
 
 	for _, tc := range []struct {
-		name    string
-		status  protocol.Status
-		removed []string
+		name          string
+		status        protocol.Status
+		moneroEnabled bool
+		removed       []string
 	}{
 		{name: "no update finished", status: protocol.Status{}},
 		{name: "an update still running", status: protocol.Status{Phase: "running", Version: running}},
 		{name: "an update failed", status: protocol.Status{Phase: "failed", Version: running}},
 		{name: "a complete update to a newer version than this program", status: protocol.Status{Phase: "complete", Version: "0.7.1"}},
 		{name: "a complete update", status: protocol.Status{Phase: "complete", Version: running}, removed: used},
+		{name: "monero enabled clears pinned archive only", moneroEnabled: true, removed: []string{"monero-linux-x64-v0.18.5.5.tar.bz2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -61,7 +65,7 @@ func TestUsedReleaseFilesLeaveTheReleasesFolder(t *testing.T) {
 			if err := os.Mkdir(folderNamed, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			clearUsedReleaseFiles(dir, &nodeUpdateClientStub{status: tc.status}, running)
+			clearUsedReleaseFiles(dir, &nodeUpdateClientStub{status: tc.status}, running, tc.moneroEnabled)
 			if _, err := os.Lstat(folderNamed); err != nil {
 				t.Errorf("a folder named as a release file was removed: %v", err)
 			}

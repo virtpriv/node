@@ -200,8 +200,12 @@ func (m Model) renderTabBar(maxW int) (marks, names string) {
 
 func (m Model) effectiveTabs() []openTab {
 	sec := m.nav.ActiveSection()
+	label := "System"
+	if sec >= 0 && sec < len(theme.Sections) {
+		label = theme.Sections[sec]
+	}
 	tabs := []openTab{
-		{Kind: tabMain, Label: "System", Section: sec},
+		{Kind: tabMain, Label: label, Section: sec},
 	}
 	for _, t := range m.tabs {
 		if t.Section == sec {

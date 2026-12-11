@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/virtpriv/node/internal/api"
+	"github.com/virtpriv/node/internal/config"
+	"github.com/virtpriv/node/internal/monero"
 	"github.com/virtpriv/node/internal/servicecontrol"
 	"github.com/virtpriv/node/internal/system"
 )
@@ -39,9 +41,11 @@ func retain[T any](next, previous Observation[T]) Observation[T] {
 }
 
 type StatusSnapshot struct {
-	Services map[string]Observation[bool]
-	Disk     Observation[system.DiskInfo]
-	Memory   Observation[system.MemInfo]
+	Services      map[string]Observation[bool]
+	Disk          Observation[system.DiskInfo]
+	Memory        Observation[system.MemInfo]
+	MoneroEnabled bool
+	Monero        Observation[monero.Info]
 	// Reboot is the restart flag, which every account can read. It shows
 	// the Reboot button and the waiting restart at once, also while vpnd
 	// gives no answer. Whether a restart is late is vpnd's to judge.
@@ -59,6 +63,9 @@ func (s StatusSnapshot) Retain(previous StatusSnapshot) StatusSnapshot {
 	}
 	s.Disk = retain(s.Disk, previous.Disk)
 	s.Memory = retain(s.Memory, previous.Memory)
+	if s.MoneroEnabled {
+		s.Monero = retain(s.Monero, previous.Monero)
+	}
 	s.Reboot = retain(s.Reboot, previous.Reboot)
 	// Collect does not ask the promise facts, so the answer in hand stays.
 	s.Promises = previous.Promises
@@ -73,10 +80,12 @@ func (s StatusSnapshot) WithPromises(next Observation[api.PromiseFacts]) StatusS
 }
 
 type statusSources struct {
-	service func(context.Context, string) (bool, error)
-	disk    func(context.Context, string) (system.DiskInfo, error)
-	memory  func() (system.MemInfo, error)
-	reboot  func() (system.RebootFlag, error)
+	service       func(context.Context, string) (bool, error)
+	disk          func(context.Context, string) (system.DiskInfo, error)
+	memory        func() (system.MemInfo, error)
+	reboot        func() (system.RebootFlag, error)
+	moneroEnabled func() bool
+	moneroInfo    func(context.Context) (monero.Info, error)
 	// promises asks vpnd, which reads the machine as root.
 	promises func(context.Context) (api.PromiseFacts, error)
 }
@@ -101,12 +110,20 @@ func readNodeService(ctx context.Context, name string) (bool, error) {
 	return system.ReadServiceActive(ctx, unit)
 }
 
+func readMoneroEnabled() bool {
+	cfg, err := config.Load()
+	return err == nil && cfg.MoneroEnabled
+}
+
 func NewStatusCollector() *StatusCollector {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &StatusCollector{ctx: ctx, cancel: cancel, sources: statusSources{
-		service: readNodeService, disk: system.ReadDisk,
-		memory: system.ReadMemory,
-		reboot: system.ReadRebootFlag,
+		service:       readNodeService,
+		disk:          system.ReadDisk,
+		memory:        system.ReadMemory,
+		reboot:        system.ReadRebootFlag,
+		moneroEnabled: readMoneroEnabled,
+		moneroInfo:    monero.GetInfo,
 		promises: func(ctx context.Context) (api.PromiseFacts, error) {
 			var result api.PromiseFacts
 			err := api.Call(ctx, api.VerbReadPromiseFacts, nil, &result)
@@ -125,7 +142,12 @@ func (c *StatusCollector) Close() {
 }
 
 // StatusServices are the services System lists.
-func StatusServices() []string { return []string{"tor"} }
+func StatusServices(moneroEnabled bool) []string {
+	if moneroEnabled {
+		return []string{"tor", "monerod"}
+	}
+	return []string{"tor"}
+}
 
 func (c *StatusCollector) Collect() StatusSnapshot {
 	c.mu.Lock()
@@ -138,10 +160,14 @@ func (c *StatusCollector) Collect() StatusSnapshot {
 	defer c.calls.Done()
 	ctx, cancel := context.WithTimeout(c.ctx, 30*time.Second)
 	defer cancel()
-	s := StatusSnapshot{Services: make(map[string]Observation[bool])}
+	moneroOn := c.sources.moneroEnabled != nil && c.sources.moneroEnabled()
+	s := StatusSnapshot{
+		Services:      make(map[string]Observation[bool]),
+		MoneroEnabled: moneroOn,
+	}
 	var wg sync.WaitGroup
 	var servicesMu sync.Mutex
-	for _, name := range StatusServices() {
+	for _, name := range StatusServices(moneroOn) {
 		wg.Go(func() {
 			value := observe(c.sources.service(ctx, name))
 			servicesMu.Lock()
@@ -152,6 +178,9 @@ func (c *StatusCollector) Collect() StatusSnapshot {
 	wg.Go(func() { s.Disk = observe(c.sources.disk(ctx, "/")) })
 	wg.Go(func() { s.Memory = observe(c.sources.memory()) })
 	wg.Go(func() { s.Reboot = observe(c.sources.reboot()) })
+	if moneroOn && c.sources.moneroInfo != nil {
+		wg.Go(func() { s.Monero = observe(c.sources.moneroInfo(ctx)) })
+	}
 	wg.Wait()
 	return s
 }

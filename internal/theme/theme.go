@@ -174,7 +174,7 @@ const (
 )
 
 // Sections are the sidebar's sections, top to bottom.
-var Sections = [1]string{"System"}
+var Sections = [2]string{"System", "Add-On"}
 
 // ── Help bar ────────────────────────────────────────────
 
@@ -196,6 +196,9 @@ var (
 	FrameBorder lipgloss.Style
 
 	CardBorder lipgloss.Style
+
+	AddonTitleNormal lipgloss.Style
+	AddonTitleActive lipgloss.Style
 )
 
 func applyStyles() {
@@ -252,6 +255,10 @@ func applyStyles() {
 
 	// Cards
 	CardBorder = lipgloss.NewStyle().Foreground(ColorGrayed)
+
+	// Add-Ons
+	AddonTitleNormal = lipgloss.NewStyle().Foreground(ColorPrimary).Bold(true)
+	AddonTitleActive = lipgloss.NewStyle().Foreground(ColorPrimary).Reverse(true).Bold(true)
 }
 
 // init sets up the default dark theme.
