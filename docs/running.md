@@ -53,18 +53,20 @@ Debian's own `passwd` prompts, and Debian's password rules apply.
 
 ## The dashboard
 
-The TUI has a sidebar with one section, **System**, and a dark and light
-theme toggle. System holds the services and their logs, accounts and SSH
-keys, settings and [updates](updating.md).
+The TUI has a sidebar with two sections, **System** and **Add-On**, and a dark
+and light theme toggle. System holds the services and their logs, accounts and
+SSH keys, settings and [updates](updating.md). Add-On holds optional services
+such as the [Monero node](monero.md).
 
 Detail views open in tabs. Press Ctrl+C to quit to the `vpn` shell.
 
 ## Services
 
-**System** lists the node's services. Today that is Tor. Select it with the
-arrow keys. Press `a` to start it, `s` to stop it, `r` to restart it and `l`
-to read its log. Start, stop and restart ask you to confirm first. Tor's
-controls and log are those of `tor@default`, the Tor that does the work.
+**System** lists the node's services: Tor, and `monerod` when the Monero
+add-on is enabled. Select a service with the arrow keys. Press `a` to start
+it, `s` to stop it, `r` to restart it and `l` to read its log. Start, stop and
+restart ask you to confirm first. Tor's controls and log are those of
+`tor@default`, the Tor that does the work.
 
 A finished Start or Restart means systemd reports the service running, and a
 finished Stop means it reports it stopped. That does not mean the network is
@@ -135,8 +137,8 @@ back and check its state before you request another restart.
 | Path | Contents |
 | --- | --- |
 | /etc/tor/torrc | Tor's configuration, Debian's own file. vpn does not write it |
-| /etc/vpn/config.json | Written when the install finishes. This release has no setting to keep in it |
-| /home/vpn/releases/ | Release files you bring to the node yourself, see [Updating Your Node](updating.md#updating-from-files) |
+| /etc/vpn/config.json | Written when the install finishes; records schema version and enabled add-ons (such as `monero_enabled`) |
+| /home/vpn/releases/ | Release and add-on archives you bring to the node yourself, see [Updating Your Node](updating.md#updating-from-files) and [Monero Node Add-On Guide](monero.md) |
 | /var/log/vpn.log | vpn's log (the install, release checks, the TUI and the node's root work). Past 10 MB, once a day, it moves to vpn.log.1.gz. Four such files are kept |
 
 vpn does not write `/etc/tor/torrc`. Changes made by hand are not supported.
