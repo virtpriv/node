@@ -2,18 +2,37 @@ package host
 
 import (
 	"archive/tar"
+	"compress/bzip2"
 	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/virtpriv/node/internal/component"
 	"github.com/virtpriv/node/internal/update/files"
 )
 
-// ExtractUpdateArchive only copies explicitly selected regular members. Tar
-// paths, symlinks, ownership and permissions never select host destinations.
+// UpdateArchive returns the archive filename and the allowlisted member map
+// (tar member path -> installed binary name) for c at version.
+func UpdateArchive(c component.Component, version string) (string, map[string]string, error) {
+	if !component.ValidVersion(c, version) {
+		return "", nil, errors.New("invalid component version")
+	}
+	name := component.ArchiveName(c, version)
+	switch c {
+	case component.Monero:
+		prefix := "monero-x86_64-linux-gnu-v" + version + "/"
+		return name, map[string]string{prefix + "monerod": "monerod"}, nil
+	}
+	return "", nil, errors.New("unsupported component")
+}
+
+// ExtractUpdateArchive only copies explicitly selected regular members from a
+// .tar.gz or .tar.bz2 archive. Tar paths, symlinks, ownership and permissions
+// never select host destinations.
 func ExtractUpdateArchive(archive, dest string, members map[string]string) error {
 	if err := files.Directory(dest, 0700); err != nil {
 		return err
@@ -23,12 +42,21 @@ func ExtractUpdateArchive(archive, dest string, members map[string]string) error
 		return err
 	}
 	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
+	var r io.Reader
+	switch {
+	case strings.HasSuffix(archive, ".tar.bz2"):
+		r = bzip2.NewReader(f)
+	case strings.HasSuffix(archive, ".tar.gz"):
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return err
+		}
+		defer gz.Close()
+		r = gz
+	default:
+		return fmt.Errorf("unsupported archive format %q", filepath.Base(archive))
 	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(r)
 	seen := map[string]bool{}
 	var total int64
 	for {
@@ -57,6 +85,30 @@ func ExtractUpdateArchive(archive, dest string, members map[string]string) error
 	}
 	if len(seen) != len(members) {
 		return errors.New("release archive is missing a required file")
+	}
+	return nil
+}
+
+// programDir holds the component programs vpn installs and updates.
+const programDir = "/usr/local/bin"
+
+// installPrograms unpacks the programs of a verified component archive and
+// places each in /usr/local/bin, the way a managed update does, so that a
+// power cut leaves the old program or the whole new one. Archive owners and
+// modes are ignored. Each program ends root owned with mode 0755.
+func installPrograms(c component.Component, version, workDir string) error {
+	archive, members, err := UpdateArchive(c, version)
+	if err != nil {
+		return err
+	}
+	staged := filepath.Join(workDir, "bin")
+	if err := ExtractUpdateArchive(filepath.Join(workDir, archive), staged, members); err != nil {
+		return err
+	}
+	for _, name := range members {
+		if err := files.Copy(filepath.Join(staged, name), filepath.Join(programDir, name), 0755); err != nil {
+			return fmt.Errorf("install %s: %w", name, err)
+		}
 	}
 	return nil
 }
