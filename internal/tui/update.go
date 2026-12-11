@@ -133,6 +133,18 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.routeNodeUpdate(msg.owner, msg)
 	case nodeUpdateTick:
 		return m.routeNodeUpdate(msg.owner, msg)
+	case moneroInstallLatestMsg:
+		return m.routeMoneroInstall(msg.owner, msg)
+	case moneroInstallUpdateMsg:
+		return m.routeMoneroInstall(msg.owner, msg)
+	case moneroWalletInfoMsg:
+		for _, tab := range m.tabs {
+			if tab.Screen == msg.owner {
+				_, cmd := msg.owner.HandleMsg(msg)
+				return m, cmd
+			}
+		}
+		return m, nil
 	case settingsReviewWaitingMsg:
 		for _, tab := range m.tabs {
 			if tab.Screen == msg.owner {
@@ -410,6 +422,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.closeScreenTab(msg.owner)
 	case tickMsg:
 		return m, tea.Batch(requestStatusCmd, readReleasesFolderCmd, tickEveryCmd(m.pollInterval()))
+	}
+	return m, nil
+}
+
+func (m Model) routeMoneroInstall(owner *MoneroInstallScreen, msg tea.Msg) (tea.Model, tea.Cmd) {
+	for _, tab := range m.tabs {
+		if tab.Screen == owner {
+			_, cmd := owner.HandleMsg(msg)
+			return m, cmd
+		}
 	}
 	return m, nil
 }

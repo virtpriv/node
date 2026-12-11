@@ -32,6 +32,9 @@ const (
 	tabSSHChangePassword                // change login password
 	tabSettings                         // the TUI's settings and Test release
 	tabPromiseDetails                   // every finding behind the Promises card
+	tabMonero                           // Monero add-on management
+	tabMoneroInstall                    // Monero add-on install flow
+	tabMoneroWallet                     // Monero remote wallet Tor RPC credentials
 )
 
 type openTab struct {
@@ -113,9 +116,13 @@ type Model struct {
 }
 
 func NewModel(
+	cfg *config.AppConfig,
 	prefs *config.Preferences,
 	state *RuntimeState, version string,
 ) Model {
+	if cfg == nil {
+		cfg = config.Default()
+	}
 	theme.Init(prefs.Theme != "light")
 	m := Model{
 		prefs: prefs, state: state,
@@ -123,12 +130,15 @@ func NewModel(
 		nav:             NewNavSidebar(),
 	}
 	m.screenCtx = &ScreenContext{
+		Cfg:         cfg,
 		NodeUpdates: app.NewNodeUpdates(),
 		State:       state,
 		Version:     version,
 	}
 	m.sectionScreens[secSystem] =
 		NewSystemHomeScreen(m.screenCtx)
+	m.sectionScreens[secAddons] =
+		NewAddonsHomeScreen(m.screenCtx)
 	return m
 }
 
@@ -146,17 +156,17 @@ func (m Model) pollInterval() time.Duration {
 	return 60 * time.Second
 }
 
-func Show(prefs *config.Preferences, version string) {
+func Show(cfg *config.AppConfig, prefs *config.Preferences, version string) {
 	// The TUI's readers are closed before a relaunch replaces this program.
-	if err := finishRun(run(prefs, version), syscall.Exec); err != nil {
+	if err := finishRun(run(cfg, prefs, version), syscall.Exec); err != nil {
 		relaunchFailed(err)
 	}
 }
 
 // run shows the TUI until it ends and returns its final model.
-func run(prefs *config.Preferences, version string) tea.Model {
+func run(cfg *config.AppConfig, prefs *config.Preferences, version string) tea.Model {
 	state := observeRuntimeState()
-	m := NewModel(prefs, state, version)
+	m := NewModel(cfg, prefs, state, version)
 	// Bubble Tea does not cancel or join commands on exit. The workflow owner
 	// releases helper readers even when Run fails or provides no final model.
 	defer func() {
@@ -196,7 +206,7 @@ func (m Model) Init() tea.Cmd {
 		requestPromisesCmd,
 		promisesTickCmd(),
 		fetchLatestVersionCmd(),
-		clearReleasesFolderCmd(m.screenCtx.NodeUpdates, m.screenCtx.Version),
+		clearReleasesFolderCmd(m.screenCtx.NodeUpdates, m.screenCtx.Version, m.screenCtx.moneroEnabled()),
 		restoreSystemJobsCmd(m.screenCtx),
 		tickEveryCmd(m.pollInterval()))
 }

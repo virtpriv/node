@@ -11,7 +11,8 @@ import (
 // Section IDs: the sections and the theme toggle.
 const (
 	secSystem      = 0
-	secThemeToggle = 1
+	secAddons      = 1
+	secThemeToggle = 2
 )
 
 const numSections = len(theme.Sections)
@@ -35,6 +36,7 @@ type NavSidebar struct {
 func NewNavSidebar() NavSidebar {
 	items := []NavItem{
 		{theme.Sections[secSystem], secSystem},
+		{theme.Sections[secAddons], secAddons},
 		{theme.ThemeIcon(), secThemeToggle},
 	}
 	return NavSidebar{

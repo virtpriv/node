@@ -141,7 +141,7 @@ func loadConsoleConfig(
 // substituted. The TUI reads no setting from it. A config that
 // loads says the install finished.
 func runConsole() {
-	_, err := loadConsoleConfig(os.Geteuid(), user.Lookup, config.Load)
+	cfg, err := loadConsoleConfig(os.Geteuid(), user.Lookup, config.Load)
 	if errors.Is(err, errWrongTUIIdentity) {
 		fmt.Fprintf(os.Stderr,
 			"  The node TUI runs as the %q user.\n"+
@@ -172,7 +172,7 @@ func runConsole() {
 			err)
 		prefs = config.DefaultPreferences()
 	}
-	tui.Show(prefs, version)
+	tui.Show(cfg, prefs, version)
 }
 
 type command int

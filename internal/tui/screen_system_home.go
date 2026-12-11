@@ -461,7 +461,7 @@ func (s *SystemHomeScreen) View(
 			strings.Repeat(" ", svcTitlePad)+
 			border.Render("│"))
 
-	names := app.StatusServices()
+	names := app.StatusServices(s.ctx.moneroEnabled())
 	for i, name := range names {
 		dot := theme.Dim.Render("?")
 		stateText := "unavailable"
@@ -736,11 +736,11 @@ func (s *SystemHomeScreen) buttonLabels() []string {
 }
 
 func (s *SystemHomeScreen) svcCount() int {
-	return len(app.StatusServices())
+	return len(app.StatusServices(s.ctx.moneroEnabled()))
 }
 
 func (s *SystemHomeScreen) svcName(i int) string {
-	names := app.StatusServices()
+	names := app.StatusServices(s.ctx.moneroEnabled())
 	if i >= 0 && i < len(names) {
 		return names[i]
 	}

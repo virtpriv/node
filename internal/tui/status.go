@@ -86,6 +86,9 @@ func (m *Model) completeStatus(msg statusResultMsg) tea.Cmd {
 			msg.snapshot = msg.snapshot.Retain(*m.screenCtx.Status)
 		}
 		m.screenCtx.Status = &msg.snapshot
+		if msg.snapshot.MoneroEnabled && m.screenCtx.Cfg != nil {
+			m.screenCtx.Cfg.MoneroEnabled = true
+		}
 	}
 	if again {
 		return m.admitStatus()

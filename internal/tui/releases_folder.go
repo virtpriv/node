@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/virtpriv/node/internal/component"
 	"github.com/virtpriv/node/internal/logger"
 	"github.com/virtpriv/node/internal/paths"
 	"github.com/virtpriv/node/internal/release"
@@ -28,27 +29,28 @@ func readReleasesFolderCmd() tea.Msg {
 // clearReleasesFolderCmd runs at TUI start, then reads the folder. Relaunch
 // starts a new TUI, so used files go right after an update, and a removal
 // that failed is tried again at the next start.
-func clearReleasesFolderCmd(updates nodeUpdates, running string) tea.Cmd {
+func clearReleasesFolderCmd(updates nodeUpdates, running string, moneroEnabled bool) tea.Cmd {
 	return func() tea.Msg {
-		clearUsedReleaseFiles(paths.ReleasesFolder, updates, running)
+		clearUsedReleaseFiles(paths.ReleasesFolder, updates, running, moneroEnabled)
 		return readReleasesFolderCmd()
 	}
 }
 
-// clearUsedReleaseFiles removes vpn's release files in dir the node has used,
-// by their exact names, and only after a recorded finish: after a complete
-// update not newer than this program, the release files not newer than it.
-// Newer versions stay for a coming update, the owner's other files and
-// ripsline.asc stay.
-func clearUsedReleaseFiles(dir string, updates nodeUpdates, running string) {
-	if updates == nil {
-		return
+// clearUsedReleaseFiles removes release files in dir the node has used, by
+// their exact names, and only after a recorded finish: vpn release files not
+// newer than this program after a complete update, and used Monero archives
+// once the Monero add-on is enabled. Newer versions, the owner's other files
+// and ripsline.asc stay.
+func clearUsedReleaseFiles(dir string, updates nodeUpdates, running string, moneroEnabled bool) {
+	clearVPN := false
+	if updates != nil {
+		if st, err := updates.Status(); err == nil && st.Phase == "complete" {
+			if newer, err := release.Newer(running, st.Version); err == nil && !newer {
+				clearVPN = true
+			}
+		}
 	}
-	st, err := updates.Status()
-	if err != nil || st.Phase != "complete" {
-		return
-	}
-	if newer, err := release.Newer(running, st.Version); err != nil || newer {
+	if !clearVPN && !moneroEnabled {
 		return
 	}
 	folder, _, err := files.OpenFolder(dir)
@@ -57,12 +59,19 @@ func clearUsedReleaseFiles(dir string, updates nodeUpdates, running string) {
 	}
 	defer folder.Close()
 	folder.RemoveMatching(func(name string) bool {
-		version, ok := release.FileVersion(name)
-		if !ok {
-			return false
+		if clearVPN {
+			if version, ok := release.FileVersion(name); ok {
+				if newer, err := release.Newer(running, version); err == nil && !newer {
+					return true
+				}
+			}
 		}
-		newer, err := release.Newer(running, version)
-		return err == nil && !newer
+		if moneroEnabled {
+			if c, used := component.UsedArchive(name); used && c == component.Monero {
+				return true
+			}
+		}
+		return false
 	}, logger.TUI)
 }
 
