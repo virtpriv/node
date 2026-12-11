@@ -119,6 +119,36 @@ that terminal session. If the reply is lost, including when SSH closes during
 shutdown, the outcome is unconfirmed. Closing the TUI cannot undo a reboot
 already accepted by systemd.
 
+## Optional add-ons (Monero)
+
+The Monero add-on installs via the `monero-install` job in `vpnd`. Before
+making any change on the machine, it refuses with `nothing_changed` if Monero
+is already enabled, if any Monero add-on residue exists (retained-state
+recovery is not supported), if Tor is not installed, enabled and active, or if
+`/var/lib` has less than 150 GiB free.
+
+The node verifies `monero-linux-x64-v0.18.5.5.tar.bz2` (taken from
+`/home/vpn/releases/` when present, or downloaded through Tor) strictly by the
+SHA-256 hash pinned in `internal/component`. Maintainers verify upstream's
+clearsigned `hashes.txt` against binaryFate's PGP key with
+`go run ./cmd/pincheck` before updating a pin.
+
+`monerod` runs as the dedicated `monero` system account in pruned, Tor-only
+mainnet mode (`proxy=127.0.0.1:9050`, `tx-proxy=tor,127.0.0.1:9050,16`,
+`p2p-bind-ip=127.0.0.1`, `hide-my-port=1`, `no-zmq=1`,
+`disable-dns-checkpoints=1`, `check-updates=disabled`, `rpc-ssl=disabled`).
+Unrestricted local RPC listens on `127.0.0.1:18081` for the TUI, and
+restricted remote-wallet RPC listens on `127.0.0.1:18089`, both protected by
+HTTP Digest auth (`rpc-login`).
+
+To expose port `18089` over Tor without modifying `/etc/tor/torrc`, vpn asks
+Tor over `/run/tor/control` for a detached Ed25519 v3 hidden service
+(`ADD_ONION ... Flags=Detach`), stores the private key root-only under
+`/var/lib/vpn/private/`, and installs `vpn-monero-onion.service` (triggered by
+a `Wants=` drop-in on `tor@default.service`) to run `vpn register-monero-onion`
+whenever Tor starts or restarts. The RPC password and `.onion` hostname are
+staged under `/var/lib/vpn/state/` (`root:vpn` 0640) for the unprivileged TUI.
+
 ## Directory layout
 
 Everything vpn writes on the machine is in the three tables below. They hold
@@ -130,7 +160,9 @@ vpn's own files.
 | Path | Contents |
 | --- | --- |
 | /usr/local/bin/vpn | The program. A Node Update replaces it |
-| /etc/vpn/config.json | Root-owned, written when the install finishes, root:vpn mode 0640. It holds its schema number alone |
+| /usr/local/bin/monerod | The pinned Monero daemon binary, installed when the Monero add-on is enabled |
+| /etc/vpn/config.json | Root-owned, written when the install finishes, root:vpn mode 0640. Holds schema version and enabled add-on flags (`monero_enabled`) |
+| /etc/monero/monerod.conf | Monero daemon settings, `monero:monero` mode 0640, written when the Monero add-on is enabled |
 | /etc/apt/apt.conf.d/99-vpn-apt-tor | apt through Tor only, with plain http and https off, and apt pointed at vpn's folder of sources |
 | /etc/apt/vpn.sources.d/vpn-debian.sources | Debian's archives over tor+https, the only sources apt reads. The machine's own source files stay as they were, unread |
 | /etc/apt/apt.conf.d/99-vpn-nightly | vpn's values for Debian's nightly job. It is read after the two files of Debian's unattended-upgrades package, which stay as they were, and clears what they set for the job first |
@@ -141,6 +173,9 @@ vpn's own files.
 | /etc/ssh/sshd_config.d/00-vpn-hardening.conf | Root's SSH login off, and the `vpn` account's logins |
 | /etc/sudoers.d/vpn | sudo for the `vpn` account, with its password |
 | /etc/systemd/system/tor@default.service.d/90-vpn-restart.conf | Tor restarted 30 seconds after a crash |
+| /etc/systemd/system/tor@default.service.d/95-vpn-monero-onion.conf | Wants `vpn-monero-onion.service` whenever Tor starts (Monero add-on) |
+| /etc/systemd/system/monerod.service | Hardened systemd unit for `monerod` (Monero add-on) |
+| /etc/systemd/system/vpn-monero-onion.service | Oneshot unit running `vpn register-monero-onion` bound to `tor@default.service` (Monero add-on) |
 | /etc/systemd/journald.conf.d/zz-vpn-journal.conf | System logs kept on disk |
 | /etc/systemd/system/vpnd.socket and vpnd.service | The units of vpnd, the node's root service |
 | /etc/systemd/system/vpn-update.service | The unit a Node Update runs in, written by the first Node Update |
@@ -149,13 +184,16 @@ vpn's own files.
 | /home/vpn/.config/vpn/preferences.json | User-owned TUI preferences (theme), vpn:vpn mode 0600 |
 | /home/vpn/.cache/vpn/latest-version | The newest stable release found, kept for a while so the next look does not ask again |
 | /home/vpn/releases/ | The owner's releases folder, vpn:vpn mode 0700. Its contents are read as untrusted |
+| /var/lib/monero/ and /var/log/monero/ | Pruned Monero blockchain database and daemon logs, `monero:monero` mode 0700 (Monero add-on) |
 | /var/lib/vpn-install-bootstrap-service-layout-2 | Short-lived root-only indication while initial lifecycle authority is published |
 | /var/lib/vpn/private/layout-version | Root-only supported-layout generation record |
 | /var/lib/vpn/private/install-state.json | Root-only bounded base-install progress and completion ledger |
 | /var/lib/vpn/private/password-pending | Root-only interrupted unattended-password delivery marker, present only while needed |
 | /var/lib/vpn/private/firewall-rules | Root-only copy of the firewall's rules as the install set them, to compare with |
+| /var/lib/vpn/private/monero-rpc-onion.key and monero-rpc-onion.id | Root-only Ed25519 v3 hidden service key and service ID for Monero remote wallet RPC (Monero add-on) |
 | /var/lib/vpn/private/jobs/ | Root-only records of the vpn API's jobs |
 | /var/lib/vpn/private/updates/ | Root-only managed update jobs and their records |
+| /var/lib/vpn/state/ | Staging board (`root:vpn` mode 0750) carrying deliberately staged facts (`monero-rpc-pass`, `monero-rpc-onion`, mode 0640) for the TUI |
 | /run/vpn/install.lock | Stable root-only runtime lock for one active base installer |
 | /run/vpnd.sock | vpnd's socket, root:vpn mode 0660, made by systemd from vpnd.socket |
 | /run/vpn/operations.lock | Root-only lock for accepting one change at a time, held by a Node Update while it runs |
@@ -168,9 +206,9 @@ Debian's own that vpn writes the way Debian does.
 | What vpn asks | What Debian sets up |
 | --- | --- |
 | `apt-get` installs sudo, gnupg, tor, torsocks, apt-transport-tor, wget, curl, ufw, logrotate, ca-certificates, a system bus and a clock service where the machine has none, libnss-myhostname, unattended-upgrades, fail2ban, nftables and systemd-zram-generator | Each package's own files and settings. libnss-myhostname adds itself to /etc/nsswitch.conf, so the machine's name resolves with no line in /etc/hosts. unattended-upgrades keeps its /etc/apt/apt.conf.d/20auto-upgrades and 50unattended-upgrades |
-| `adduser`, `chpasswd` and `usermod` | The `vpn` account, its group, its home /home/vpn, its password and its place in the systemd-journal group, in Debian's account files |
+| `adduser`, `chpasswd` and `usermod` | The `vpn` account, its group, its home /home/vpn, its password and its place in the systemd-journal group, plus the `monero` system account when the Monero add-on is enabled, in Debian's account files |
 | `ufw default`, `ufw allow` and `ufw enable` | ufw's rules and state under /etc/ufw, and the default policies in /etc/default/ufw |
-| `systemctl enable` for Tor, fail2ban and vpnd's socket, and `timedatectl set-ntp` | systemd's links under /etc/systemd/system |
+| `systemctl enable` for Tor, fail2ban, vpnd's socket, and (when enabled) `monerod.service` and `vpn-monero-onion.service`, and `timedatectl set-ntp` | systemd's links under /etc/systemd/system |
 | vpn makes /var/log/journal where it is missing, then `systemd-tmpfiles` and a restart of journald | The journal's folder with its group and rights, as Debian's systemd README has it |
 | `sysctl --system` | The settings of /etc/sysctl.d applied |
 | vpn's reboot check writes /run/reboot-required and /run/reboot-required.pkgs | Debian's own restart flag, which Debian's kernel packages raise too. Debian's nightly job restarts the machine when it is up |

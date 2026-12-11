@@ -26,13 +26,14 @@ how to move your funds off it.
 
 ## What gets installed
 
-- **Tor:** updates and every download once the installer has set up Tor go through Tor. The exceptions are listed under [Privacy & Network Traffic](#privacy--network-traffic). Tor carries outgoing traffic only, the node has no onion address
+- **Tor:** updates and every download once the installer has set up Tor go through Tor. The exceptions are listed under [Privacy & Network Traffic](#privacy--network-traffic). On the base install Tor carries outgoing traffic only with no onion address; the optional Monero add-on registers a private Tor v3 hidden service for remote wallet RPC
 - **UFW firewall:** deny all incoming except SSH
 - **fail2ban:** brute force protection
 - **Unattended upgrades:** automatic Debian updates, security fixes included, checked every day, with a restart right after when an update needs one
 - **NTP clock sync:** an accurate clock, which Tor and HTTPS need
 - **Compressed swap:** when memory runs short, unused memory is compressed and kept in memory (zram, when the kernel supports it). Swap on disk that your provider set up stays in use, see [Hosting Your Node](docs/hosting.md#requirements)
-- **The `vpn` account and its TUI:** the account you log in with, and a screen for the node's services, Debian's updates, SSH keys, restarts and new releases of vpn
+- **The `vpn` account and its TUI:** the account you log in with, and a screen for the node's services, Debian's updates, SSH keys, restarts, new releases of vpn and optional add-ons
+- **Optional add-on — Monero node:** install a pruned, Tor-only Monero mainnet node (`monerod`) from the TUI's **Add-On** section and connect phone or laptop wallets over Tor. Requires 150 GiB free on `/var/lib`. See [Monero Node Add-On Guide](docs/monero.md)
 
 ### Requirements
 
@@ -65,6 +66,8 @@ account's password, sets up the node and shows the command to log in as
 
 - [Running Your Node](docs/running.md): logging in, SSH keys, services,
   updates and restarts
+- [Monero Node Add-On Guide](docs/monero.md): installing the optional pruned
+  Tor-only Monero node and connecting remote wallets
 - [Hosting Your Node](docs/hosting.md): what differs between a VPS and a
   machine at home
 - [Updating Your Node](docs/updating.md): updates from the TUI and how they
@@ -87,8 +90,8 @@ For maintainers and contributors: [How vpn Works Inside](docs/developing.md),
 - Fail2ban: SSH brute-force protection on the same ports. A port you add to sshd later needs its own ufw rule and jail port
 - Root SSH disabled by the installer
 - SSH password controls apply to `vpn`. Other accounts retain their host password-authentication policy. Keyboard-interactive authentication and X11 forwarding are disabled for `vpn`. Native password changes require the current account password.
-- Tor runs with Debian's own settings. Its control socket is open only to root and to Tor itself, and only the installer's Tor check uses it
-- vpn is checked by its release signature, before the install and at every update. Everything else the install adds comes from Debian's packages, which apt checks against Debian's keys
+- Tor runs with Debian's own settings. Its control socket is open only to root and to Tor itself; the installer's Tor check and the optional Monero add-on's hidden service registration use it without modifying `/etc/tor/torrc`
+- vpn is checked by its release signature, before the install and at every update. Optional add-on binaries (Monero) are checked strictly against the SHA-256 hash pinned in the signed vpn release (verified against upstream GPG signatures with `cmd/pincheck`). Everything else comes from Debian's packages, which apt checks against Debian's keys
 - Unattended upgrades of Debian's packages, security fixes included, checked every day, with an automatic restart right after when an update needs one, held off while an install, Update Packages or a node update runs
 - Base packages upgraded during install, through Tor and behind the firewall, to close CVE windows on stale server images
 - All downloads and apt operations route through Tor once Tor is up (verified by a hard gate before any download)
@@ -125,7 +128,8 @@ and again after the package upgrade.
 
 After install, the only ongoing traffic to the internet outside Tor is
 NTP clock sync (to the Debian NTP pool) and your own SSH logins. Debian's
-updates, vpn's release check and vpn's downloads go through Tor.
+updates, vpn's release check, vpn's downloads and the optional Monero
+add-on's P2P and wallet RPC traffic go through Tor.
 
 vpn's log keeps the install's Tor checks:
 
@@ -147,6 +151,10 @@ Every program is checked before it is installed:
   verification for every later release. The updater reads the key from
   both places, so an outage of either one does not stop updates. It
   trusts only the pinned fingerprint, never a copy itself.
+- **Monero add-on binary:** verified by the exact SHA-256 hash pinned in
+  the signed vpn release. Maintainers check upstream's GPG-signed `hashes.txt`
+  against binaryFate's PGP key using `go run ./cmd/pincheck` before pinning a
+  version, and anyone can re-run it to verify the pin.
 - **Everything else:** Debian's packages, which apt checks against Debian's
   own keys. The installer refuses a machine whose package sources are not
   Debian's, or that has apt's signature check turned off.
