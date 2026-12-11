@@ -29,11 +29,11 @@ const (
 // AppConfig is the root-owned, non-secret desired system configuration.
 // It deliberately contains no live daemon observations, credentials,
 // installer lifecycle state, security-workflow markers, or TUI preferences.
-// This release has nothing to configure, so the file holds its schema
-// number alone. The install writes it once every step is recorded, which is
-// how the TUI and the update tell a finished install.
+// The install writes it once every step is recorded, which is how the TUI
+// and the update tell a finished install.
 type AppConfig struct {
-	Schema int `json:"schema"`
+	Schema        int  `json:"schema"`
+	MoneroEnabled bool `json:"monero_enabled"`
 }
 
 // Store reads and atomically publishes one system-configuration file. The
@@ -113,18 +113,22 @@ func validateObject(path string, wantDir bool, mode os.FileMode, uid, gid int) e
 	return nil
 }
 
-// systemFields are the fields this release knows. Each must be present. A
-// field written by a later release is read and ignored, so an older vpn still
-// running during an update can read the newer file. A later field that older
-// code must obey raises the schema number instead, and older code refuses the
-// file.
+// systemFields are the fields this release knows. A true entry must be
+// present; a false entry is optional on read (for schema 2 files written
+// before the field existed) and still refused when null, duplicated or the
+// wrong type. A field written by a later release is read and ignored, so an
+// older vpn still running during an update can read the newer file. A later
+// field that older code must obey raises the schema number instead, and older
+// code refuses the file.
 var systemFields = map[string]bool{
-	"schema": true,
+	"schema":         true,
+	"monero_enabled": false,
 }
 
-// decodeObject reads one JSON object whose known fields are all present,
-// unique and not null. With readLater, a field this release does not know is
-// read and ignored. Without it, such a field is refused.
+// decodeObject reads one JSON object whose known fields are unique and not
+// null, and whose required fields (allowed[name] == true) are all present.
+// With readLater, a field this release does not know is read and ignored.
+// Without it, such a field is refused.
 func decodeObject(data []byte, allowed map[string]bool, readLater bool) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, err := dec.Token()
@@ -153,7 +157,7 @@ func decodeObject(data []byte, allowed map[string]bool, readLater bool) (map[str
 		if err := dec.Decode(&raw); err != nil {
 			return nil, err
 		}
-		if allowed[name] {
+		if _, known := allowed[name]; known {
 			// A known field always holds a value. JSON null would read as
 			// empty or false.
 			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
@@ -173,9 +177,11 @@ func decodeObject(data []byte, allowed map[string]bool, readLater bool) (map[str
 		}
 		return nil, err
 	}
-	for name := range allowed {
-		if _, ok := fields[name]; !ok {
-			return nil, fmt.Errorf("missing field %q", name)
+	for name, required := range allowed {
+		if required {
+			if _, ok := fields[name]; !ok {
+				return nil, fmt.Errorf("missing field %q", name)
+			}
 		}
 	}
 	return fields, nil

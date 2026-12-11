@@ -86,6 +86,18 @@ func main() {
 			os.Exit(1)
 		}
 		host.RebootCheckHook(os.Stdout, os.Stderr)
+	case cmdRegisterMoneroOnion:
+		// Run by vpn-monero-onion.service whenever Tor starts or restarts.
+		if os.Geteuid() != 0 {
+			fmt.Fprintln(os.Stderr,
+				"vpn register-monero-onion runs as root from systemd, "+
+					"it is not meant to be started by hand")
+			os.Exit(1)
+		}
+		if err := host.RegisterMoneroRPCOnion(); err != nil {
+			fmt.Fprintf(os.Stderr, "vpn register-monero-onion: %v\n", err)
+			os.Exit(1)
+		}
 	case cmdVersion:
 		fmt.Println(version)
 	case cmdHelp:
@@ -171,6 +183,7 @@ const (
 	cmdVPND
 	cmdRunJob
 	cmdRebootCheck
+	cmdRegisterMoneroOnion
 	cmdVersion
 	cmdHelp
 	cmdUpdateLaunch
@@ -215,6 +228,12 @@ func parseArgs(
 				"reboot-check takes no arguments")
 		}
 		return cmdRebootCheck, opts, nil
+	case "register-monero-onion":
+		if len(args) > 1 {
+			return 0, opts, fmt.Errorf(
+				"register-monero-onion takes no arguments")
+		}
+		return cmdRegisterMoneroOnion, opts, nil
 	case "version", "--version", "-v":
 		return cmdVersion, opts, nil
 	case "help", "--help", "-h":

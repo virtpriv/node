@@ -55,6 +55,8 @@ const (
 	// KindPutBack writes vpn's own files and switches vpn's own states back
 	// to what this release leaves, for the warnings of the promise facts.
 	KindPutBack = "put-back"
+	// KindMoneroInstall installs and enables the optional Monero node add-on.
+	KindMoneroInstall = "monero-install"
 
 	// KindNodeUpdate is a Node Update seen from outside. Its work keeps its
 	// own service and record in the update folder.

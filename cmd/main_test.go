@@ -82,6 +82,14 @@ func TestParseArgs(t *testing.T) {
 		}
 	}
 
+	cmd, _, err = parseArgs([]string{"register-monero-onion"})
+	if err != nil || cmd != cmdRegisterMoneroOnion {
+		t.Errorf("register-monero-onion: got (%v,%v)", cmd, err)
+	}
+	if _, _, err := parseArgs([]string{"register-monero-onion", "extra"}); err == nil {
+		t.Error("register-monero-onion with arguments accepted")
+	}
+
 	// Commands systemd ran for LND. No unit runs them now.
 	for _, args := range [][]string{
 		{"stage-lnd-cert"},

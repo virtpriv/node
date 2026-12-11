@@ -133,3 +133,13 @@ func TestPutBackIsAcceptedOnlyWithKnownSteps(t *testing.T) {
 		t.Fatalf("%q, %s, %v, %v", title, keep, rule, err)
 	}
 }
+
+func TestMoneroInstallAcceptsNoParams(t *testing.T) {
+	if _, _, _, err := Validate(api.KindMoneroInstall, []byte(`{"extra":1}`)); err == nil {
+		t.Fatal("accepted parameters for monero-install")
+	}
+	title, keep, rule, err := Validate(api.KindMoneroInstall, nil)
+	if err != nil || title != "Install Monero" || len(keep) != 0 || rule != RuleAll {
+		t.Fatalf("monero-install: title=%q keep=%q rule=%v err=%v", title, keep, rule, err)
+	}
+}
