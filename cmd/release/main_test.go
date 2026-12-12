@@ -118,7 +118,9 @@ func TestReleaseRefusesInvalidPlanOrCompilerBeforeBuilding(t *testing.T) {
 		compiler string
 		want     string
 	}{
-		{"build mismatch", func(m *protocol.Manifest) { m.Version = "0.7.2" }, "", "VPN build's version"},
+		{"build mismatch", func(m *protocol.Manifest) { m.Version = "0.7.2" }, "", "pinned versions"},
+		{"monero version mismatch", func(m *protocol.Manifest) { m.Monero.Version = "0.18.9.0" }, "", "pinned versions"},
+		{"monero hash mismatch", func(m *protocol.Manifest) { m.Monero.SHA256 = strings.Repeat("b", 64) }, "", "pinned hashes"},
 		{"unsupported host step", func(m *protocol.Manifest) { m.HostSteps = []string{"unknown-step"} }, "", "does not implement host step"},
 		{"wrong compiler", nil, "go0.0.0", "release build requires"},
 	} {

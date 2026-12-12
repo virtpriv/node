@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"slices"
+
 	"github.com/virtpriv/node/internal/system"
 	"github.com/virtpriv/node/internal/update/files"
+	"github.com/virtpriv/node/internal/update/protocol"
 )
 
 func saveReview(t *testing.T, root string, p prepared) string {
@@ -475,4 +478,86 @@ func TestPrepareRemovesOnlyEarlierReviews(t *testing.T) {
 		removeEarlierReviews(root, "")
 		check(t, root, outside, append(odd, digest("b")), append(earlier, digest("a"), digest("c")))
 	})
+}
+
+// A repair follows a failed Monero update even when the failed update already
+// replaced monerod, inheriting the affected service and migration history
+// across a chain of retained result.json records.
+func TestMoneroRepairInheritsAffectedServicesAcrossChain(t *testing.T) {
+	first := moneroWorkflowFixture()
+	first.Phase, first.HostChanges = "failed", true
+	first.MayHaveRun[protocol.Monero] = true
+
+	second := moneroWorkflowFixture()
+	second.Review.Digest = strings.Repeat("b", 64)
+	second.Previous = first.Review.Digest
+	second.Phase, second.HostChanges, second.Affected = "failed", true, nil
+
+	third := moneroWorkflowFixture()
+	third.Review.Digest = strings.Repeat("c", 64)
+	third.Previous = second.Review.Digest
+	third.Review.Source.Monero = third.Review.Manifest.Monero.Version
+	third.Review.Manifest.Sources = []protocol.Versions{third.Review.Source}
+	third.HostChanges = true
+	third.Affected = third.Review.Manifest.Affected(third.Review.Source)
+	if len(third.Affected) != 0 {
+		t.Fatalf("expected repair plan alone to have no affected services, got %v", third.Affected)
+	}
+
+	root, _ := workerFiles(t, third)
+	for _, failed := range []*job{first, second} {
+		if err := os.Mkdir(failed.dir(root), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSON(filepath.Join(failed.dir(root), "result.json"), failed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := inheritFailed(root, third); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(third.Affected, []protocol.Component{protocol.Monero}) || !third.MayHaveRun[protocol.Monero] || !third.HostChanges {
+		t.Fatalf("repair lost inherited duties: affected=%v mayHaveRun=%v hostChanges=%v", third.Affected, third.MayHaveRun, third.HostChanges)
+	}
+	h := newHarness(t, third)
+	// The failed update quarantined monerod, so it is stopped when repair starts.
+	h.running[protocol.Monero] = false
+	if err := runJob(third, h.ops()); err != nil {
+		t.Fatalf("repair failed: %v", err)
+	}
+	if !slices.Contains(h.events, "stop:monero") || !slices.Contains(h.events, "health:monero") || h.reload().Phase != "complete" {
+		t.Fatalf("repair did not complete Monero lifecycle: %v", h.events)
+	}
+
+	// A missing result.json must stop the repair rather than shrinking duties.
+	if err := os.Remove(filepath.Join(first.dir(root), "result.json")); err != nil {
+		t.Fatal(err)
+	}
+	fresh := moneroWorkflowFixture()
+	fresh.Previous, fresh.Affected = second.Review.Digest, nil
+	if inheritFailed(root, fresh) == nil {
+		t.Fatal("repair continued without the first failure's record")
+	}
+}
+
+// A plan may name services added after this build was cut. The installed side
+// accepts the job and leaves full checking to the newer worker.
+func TestInstalledSideAcceptsReviewOfPlanWithLaterService(t *testing.T) {
+	j := moneroWorkflowFixture()
+	j.Review.Manifest.HostServices = []protocol.Component{"tor"}
+	root, _ := workerFiles(t, j)
+	p := prepared{Review: j.Review, WorkerHash: j.WorkerHash, PlanHash: j.PlanHash, ConfigHash: j.ConfigHash}
+	token := saveReview(t, root, p)
+	err := acceptUpdate(root, token, "20261109-100000-aaaaaa", admissionOps{
+		observe: func() (nodeObservation, error) {
+			return nodeObservation{source: j.Review.Source, configHash: j.ConfigHash}, nil
+		},
+		launcher: func() error { return nil },
+	})
+	if err != nil {
+		t.Fatal("installed side refused a plan with a later host_services entry:", err)
+	}
+	if r, err := loadRecord(root); err != nil || r == nil || !r.relaunch() {
+		t.Fatal("accepted job is not ready for its worker:", err)
+	}
 }

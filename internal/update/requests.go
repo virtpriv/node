@@ -128,7 +128,14 @@ func Prepare(current, version string) (protocol.Review, error) {
 		onRecord = previous.Review.Digest
 	}
 	removeEarlierReviews(Root, onRecord)
-	source := protocol.Versions{VPN: current}
+	cfg, err := config.Load()
+	if err != nil {
+		return none, err
+	}
+	source, err := host.ObserveUpdateVersions(current, cfg)
+	if err != nil {
+		return none, err
+	}
 	work, err := os.MkdirTemp(Root, "prepare-")
 	if err != nil {
 		return none, err
@@ -289,11 +296,16 @@ type admissionOps struct {
 func startLocked(current, token, jobID string) error {
 	return acceptUpdate(Root, token, jobID, admissionOps{
 		observe: func() (nodeObservation, error) {
-			if _, err := config.Load(); err != nil {
+			cfg, err := config.Load()
+			if err != nil {
+				return nodeObservation{}, err
+			}
+			source, err := host.ObserveUpdateVersions(current, cfg)
+			if err != nil {
 				return nodeObservation{}, err
 			}
 			hash, err := files.Hash(paths.ConfigFile)
-			return nodeObservation{source: protocol.Versions{VPN: current}, configHash: hash}, err
+			return nodeObservation{source: source, configHash: hash}, err
 		},
 		launcher: func() error {
 			// Retain the working executable as the boot/recovery launcher.
@@ -343,7 +355,7 @@ func acceptUpdate(root, token, jobID string, ops admissionOps) error {
 	if failed != "" && configHash != previous.ConfigHash {
 		return errors.New("node configuration changed during the failed update, resolve that change before recovery")
 	}
-	if err := p.Review.Manifest.Admit(source, failed); err != nil {
+	if err := p.Review.Manifest.AdmitInstalled(source, failed); err != nil {
 		return err
 	}
 	if err := verifyHash(filepath.Join(root, id, "vpn"), p.WorkerHash); err != nil {
@@ -352,7 +364,22 @@ func acceptUpdate(root, token, jobID string, ops admissionOps) error {
 	if err := verifyHash(filepath.Join(root, id, "update.json"), p.PlanHash); err != nil {
 		return err
 	}
-	j := &job{Schema: jobSchema, Review: p.Review, WorkerHash: p.WorkerHash, PlanHash: p.PlanHash, ConfigHash: configHash, Phase: "accepted", Step: "Update accepted", JobID: jobID, Accepted: time.Now().UTC()}
+	j := &job{
+		Schema:       jobSchema,
+		Review:       p.Review,
+		WorkerHash:   p.WorkerHash,
+		PlanHash:     p.PlanHash,
+		ConfigHash:   configHash,
+		Phase:        "accepted",
+		Step:         "Update accepted",
+		Started:      map[protocol.Component]bool{},
+		MayHaveRun:   map[protocol.Component]bool{},
+		Completed:    map[string]bool{},
+		BinaryHashes: map[string]string{},
+		Affected:     p.Review.Manifest.Affected(source),
+		JobID:        jobID,
+		Accepted:     time.Now().UTC(),
+	}
 	// The job record keeps the same fields as before: every later worker has
 	// to read it, and the notice has served its purpose once approved.
 	j.Review.KeyServerUnreachable = false
@@ -444,7 +471,7 @@ func retryUpdate(root, id string) error {
 	if j == nil || !j.active() || j.Review.Digest != id {
 		return errors.New("update identity changed, refresh its status")
 	}
-	return amendRecord(root, map[string]any{"phase": "retry", "error": nil, "next": nil, "advice": nil})
+	return amendRecord(root, map[string]any{"phase": "retry", "error": nil, "failure": nil, "next": nil, "advice": nil})
 }
 
 func Status() (protocol.Status, error) {
@@ -488,9 +515,14 @@ func (r *record) status() protocol.Status {
 			}
 		}
 	}
-	// The next step and advice pass only with the error they explain, and only
-	// in a shape this release can read, so later values reach the screen,
-	// which ignores a next step it does not know.
+	// A code is passed only with the error it explains, and only in a shape
+	// this release can read. Anything else gets the screen's general advice.
+	var f protocol.Failure
+	if r.Error != "" && json.Unmarshal(r.Failure, &f) == nil && f.Readable() {
+		s.Failure = &f
+	}
+	// The next step and advice pass the same way, so later values reach the
+	// screen, which ignores a next step it does not know.
 	var next protocol.Next
 	if r.Error != "" && json.Unmarshal(r.Next, &next) == nil && next.Readable() {
 		s.Next = next
@@ -574,7 +606,7 @@ func cancelUpdate(root, id string) error {
 	if !j.active() || j.HostChanges {
 		return errors.New("host changes may have begun, complete or repair this update")
 	}
-	return amendRecord(root, map[string]any{"phase": "canceled", "step": "Update canceled before host changes", "error": nil, "next": nil, "advice": nil, "ended": time.Now().UTC()})
+	return amendRecord(root, map[string]any{"phase": "canceled", "step": "Update canceled before host changes", "error": nil, "failure": nil, "next": nil, "advice": nil, "ended": time.Now().UTC()})
 }
 
 // removeEarlierReviews removes every review file, the folder of a review
