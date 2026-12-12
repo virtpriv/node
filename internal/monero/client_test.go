@@ -57,6 +57,7 @@ func TestGetInfoWithDigestAuth(t *testing.T) {
 				"outgoing_connections_count": 12,
 				"incoming_connections_count": 0,
 				"tx_pool_size":               7,
+				"mainnet":                    true,
 				"nettype":                    "mainnet",
 				"version":                    "0.18.5.5-release",
 				"status":                     "OK",
@@ -69,7 +70,7 @@ func TestGetInfoWithDigestAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getInfo failed: %v", err)
 	}
-	if info.Height != 3300000 || info.TargetHeight != 3300500 || info.OutgoingPeers != 12 || info.Version != "0.18.5.5-release" {
+	if info.Height != 3300000 || info.TargetHeight != 3300500 || info.OutgoingPeers != 12 || !info.Mainnet || info.NetType != "mainnet" || info.Version != "0.18.5.5-release" {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 

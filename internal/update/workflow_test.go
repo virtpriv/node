@@ -10,13 +10,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/virtpriv/node/internal/component"
 	"github.com/virtpriv/node/internal/update/protocol"
 )
 
 func workflowFixture() *job {
 	h := strings.Repeat("a", 64)
 	source := protocol.Versions{VPN: "0.7.0"}
-	m := protocol.Manifest{Protocol: protocol.Protocol, Platform: "debian-13-amd64", Version: "0.7.1", Summary: "Fixture only", MinimumFreeMiB: 2048, Sources: []protocol.Versions{source}}
+	m := protocol.Manifest{
+		Protocol: protocol.Protocol, Platform: "debian-13-amd64", Version: "0.7.1",
+		Summary: "Fixture only", MinimumFreeMiB: 2048, Sources: []protocol.Versions{source},
+		Monero: protocol.Artifact{Version: component.MoneroVersion, SHA256: component.MoneroArchiveSHA256},
+	}
 	return &job{Schema: jobSchema, Review: protocol.Review{Digest: h, Manifest: m, Source: source}, WorkerHash: h, PlanHash: h, ConfigHash: h, Phase: "accepted"}
 }
 
@@ -267,7 +272,7 @@ func TestFailureIsSavedAndWaitsForRetry(t *testing.T) {
 			if saved.HostChanges != (failure == "commit") {
 				t.Fatalf("changes begun is %v after a failed %s", saved.HostChanges, failure)
 			}
-			if next, advice := protocol.Advise(!saved.HostChanges); saved.Next != next || saved.Advice != advice {
+			if next, advice := protocol.Advise(nil, !saved.HostChanges); saved.Next != next || saved.Advice != advice {
 				t.Fatalf("saved next step %q and advice %q", saved.Next, saved.Advice)
 			}
 			if h.installed() != "old VPN" {

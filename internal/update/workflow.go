@@ -103,7 +103,7 @@ func (s *workerSink) End(i int, o steps.Outcome, err error) error {
 	}
 	j.Phase = "failed"
 	j.Error = err.Error()
-	j.Next, j.Advice = protocol.Advise(!j.HostChanges)
+	j.Next, j.Advice = protocol.Advise(nil, !j.HostChanges)
 	return s.save(j)
 }
 

@@ -131,6 +131,18 @@ func Copy(source, dest string, mode os.FileMode) error {
 	return Replace(dest, mode, func(w io.Writer) error { _, err := io.Copy(w, f); return err })
 }
 
+func Remove(path string) error {
+	if err := Check(path, false); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return Sync(filepath.Dir(path))
+}
+
 func Hash(path string) (string, error) {
 	if err := Check(path, false); err != nil {
 		return "", err

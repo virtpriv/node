@@ -12,7 +12,9 @@ import (
 	"strings"
 
 	"github.com/virtpriv/node/internal/component"
+	"github.com/virtpriv/node/internal/paths"
 	"github.com/virtpriv/node/internal/update/files"
+	"github.com/virtpriv/node/internal/update/protocol"
 )
 
 // UpdateArchive returns the archive filename and the allowlisted member map
@@ -109,6 +111,53 @@ func installPrograms(c component.Component, version, workDir string) error {
 		if err := files.Copy(filepath.Join(staged, name), filepath.Join(programDir, name), 0755); err != nil {
 			return fmt.Errorf("install %s: %w", name, err)
 		}
+	}
+	return nil
+}
+
+// StageUpdateComponent obtains c's archive (from the releases folder or Tor),
+// verifies its pinned SHA-256, extracts allowlisted binaries into dir/bin, and
+// returns each extracted binary's SHA-256 keyed by destination binary name.
+func StageUpdateComponent(c protocol.Component, a protocol.Artifact, dir string) (map[string]string, error) {
+	return stageUpdateComponent(c, a, paths.ReleasesFolder, dir)
+}
+
+func stageUpdateComponent(c protocol.Component, a protocol.Artifact, folder, dir string) (map[string]string, error) {
+	if err := files.Directory(dir, 0700); err != nil {
+		return nil, err
+	}
+	archive, members, err := UpdateArchive(c, a.Version)
+	if err != nil {
+		return nil, err
+	}
+	// The new release's worker runs this, and update.ValidateBuild already
+	// required the plan's versions and hashes to be its pins.
+	from, err := TakeArchive(c, a.Version, folder, dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckArchive(c, a.Version, a.SHA256, dir, from); err != nil {
+		return nil, err
+	}
+	if err := ExtractUpdateArchive(filepath.Join(dir, archive), filepath.Join(dir, "bin"), members); err != nil {
+		return nil, err
+	}
+	hashes := map[string]string{}
+	for _, name := range members {
+		hash, err := files.Hash(filepath.Join(dir, "bin", name))
+		if err != nil {
+			return nil, err
+		}
+		hashes[name] = hash
+	}
+	return hashes, nil
+}
+
+// UpdateBinaryNames is a closed destination allowlist for managed updates.
+func UpdateBinaryNames(c protocol.Component) []string {
+	switch c {
+	case protocol.Monero:
+		return []string{"monerod"}
 	}
 	return nil
 }

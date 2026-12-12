@@ -72,6 +72,44 @@ func TestUpdatePathsRefuseSymlinksAndSharedWritableState(t *testing.T) {
 	}
 }
 
+func TestRemoveDeletesOwnedRegularFileAndRefusesUnsafeTargets(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "permit")
+	if err := Remove(file); err != nil {
+		t.Fatalf("removing absent file failed: %v", err)
+	}
+	if err := Write(file, []byte("permitted\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(file); err != nil {
+		t.Fatalf("removing owned file failed: %v", err)
+	}
+	if _, err := os.Lstat(file); !os.IsNotExist(err) {
+		t.Fatalf("file still exists after Remove: %v", err)
+	}
+
+	target := filepath.Join(dir, "target")
+	if err := Write(target, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if Remove(link) == nil {
+		t.Fatal("Remove accepted a symlink")
+	}
+	if err := os.Chmod(target, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if Remove(target) == nil {
+		t.Fatal("Remove accepted a world-writable file")
+	}
+}
+
 func TestStableLockExcludesAnotherProcessHandle(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

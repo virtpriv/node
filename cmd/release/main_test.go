@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/virtpriv/node/internal/component"
 	"github.com/virtpriv/node/internal/host"
 	"github.com/virtpriv/node/internal/release"
 	"github.com/virtpriv/node/internal/update/protocol"
@@ -204,6 +205,7 @@ func planFixture(version string) protocol.Manifest {
 		Protocol: protocol.Protocol, Platform: "debian-13-amd64", Version: version,
 		Summary: "Test fixture only", MinimumFreeMiB: 2048,
 		Sources: []protocol.Versions{{VPN: "0.7.0"}},
+		Monero:  protocol.Artifact{Version: component.MoneroVersion, SHA256: component.MoneroArchiveSHA256},
 	}
 }
 

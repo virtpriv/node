@@ -7,7 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/virtpriv/node/internal/component"
+	"github.com/virtpriv/node/internal/update/files"
+	"github.com/virtpriv/node/internal/update/protocol"
 )
 
 func archiveFixture(t *testing.T, headers []tar.Header) string {
@@ -127,5 +132,49 @@ func TestExtractTarBz2Archive(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "monerod")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStageUpdateComponentVerifiesHashBeforeExtracting(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := component.MoneroVersion
+	member := "monero-x86_64-linux-gnu-v" + version + "/monerod"
+	src := tarBz2Fixture(t, []tar.Header{{Name: member, Typeflag: tar.TypeReg, Size: 8}})
+	folder := filepath.Join(base, "releases")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(folder, component.ArchiveName(component.Monero, version))
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archivePath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	wantHash, err := files.Hash(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	goodDir := filepath.Join(base, "stage-good")
+	hashes, err := stageUpdateComponent(protocol.Monero, protocol.Artifact{Version: version, SHA256: wantHash}, folder, goodDir)
+	if err != nil {
+		t.Fatalf("stageUpdateComponent failed: %v", err)
+	}
+	gotBinHash, err := files.Hash(filepath.Join(goodDir, "bin", "monerod"))
+	if err != nil || hashes["monerod"] != gotBinHash || len(hashes) != 1 {
+		t.Fatalf("staged hashes = %v, bin hash = %q, err = %v", hashes, gotBinHash, err)
+	}
+
+	badDir := filepath.Join(base, "stage-bad")
+	if _, err := stageUpdateComponent(protocol.Monero, protocol.Artifact{Version: version, SHA256: strings.Repeat("0", 64)}, folder, badDir); err == nil {
+		t.Fatal("accepted archive with wrong SHA-256")
+	}
+	if _, err := os.Stat(filepath.Join(badDir, "bin", "monerod")); !os.IsNotExist(err) {
+		t.Fatal("extracted binary despite SHA-256 mismatch")
 	}
 }

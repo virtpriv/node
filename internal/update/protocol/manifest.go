@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/virtpriv/node/internal/component"
 	"github.com/virtpriv/node/internal/release"
 )
 
@@ -18,10 +19,35 @@ import (
 // A plan with the number 1 is for a Bitcoin and Lightning node.
 const Protocol = 2
 
-// Versions is what a tested source runs. It is an object so that a later
-// release can name a program's version beside vpn's.
+type Component = component.Component
+
+const (
+	Monero Component = component.Monero
+)
+
+var Components = []Component{Monero}
+
+// Versions is an exact tested combination, not independently combinable ranges.
+// Monero is empty when the optional add-on is not installed.
 type Versions struct {
-	VPN string `json:"vpn"`
+	VPN    string `json:"vpn"`
+	Monero string `json:"monero,omitempty"`
+}
+
+func (v Versions) Get(c Component) string {
+	switch c {
+	case Monero:
+		return v.Monero
+	}
+	return ""
+}
+
+// Artifact hashes bind upstream archives to the maintainer's tested bytes,
+// whose signatures the maintainer checked at the bump. The node checks each
+// archive against its hash before any service is stopped.
+type Artifact struct {
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
 }
 
 type Manifest struct {
@@ -31,9 +57,11 @@ type Manifest struct {
 	Summary        string     `json:"summary"`
 	MinimumFreeMiB int64      `json:"minimum_free_mib"`
 	Sources        []Versions `json:"sources"`
+	Monero         Artifact   `json:"monero"`
 	// HostSteps names changes to the machine that the release's worker makes.
 	// This release knows none, and its worker refuses a plan that names one.
-	HostSteps []string `json:"host_steps"`
+	HostSteps    []string    `json:"host_steps"`
+	HostServices []Component `json:"host_services,omitempty"`
 	// RecoveryFrom identifies exact failed VPN archive digests. A corrective
 	// release must explicitly acknowledge the interrupted release as well as
 	// the observed source in Sources.
@@ -43,10 +71,28 @@ type Manifest struct {
 	Bridge string `json:"bridge,omitempty"`
 }
 
+func (m Manifest) Artifact(c Component) Artifact {
+	switch c {
+	case Monero:
+		return m.Monero
+	}
+	return Artifact{}
+}
+
 var digest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var hostStep = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+var safeVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+-]{0,31}$`)
 
 func ValidDigest(s string) bool { return digest.MatchString(s) }
+
+func ValidVersion(c Component, s string) bool {
+	return component.ValidVersion(c, s)
+}
+
+// SafeVersion accepts a version in a format this build may not know. Such text
+// is only shown, stored and compared for equality, so it must be short and
+// free of control and path characters.
+func SafeVersion(s string) bool { return safeVersion.MatchString(s) }
 
 func Decode(data []byte) (Manifest, error) {
 	var m Manifest
@@ -64,10 +110,20 @@ func Decode(data []byte) (Manifest, error) {
 	return m, m.Validate()
 }
 
-// Validate checks every field this release knows. Release authoring and the
-// worker reach it through Decode, which also refuses a field they do not
-// know. The installed side reaches it through Admission, which ignores one.
-func (m Manifest) Validate() error {
+// Validate is the full check used by release authoring and by the worker.
+func (m Manifest) Validate() error { return m.validate(true) }
+
+// validate with strict false is the installed side's check. It accepts service
+// names and component version formats added by later releases: the installed
+// side only shows and compares versions, and the newer worker checks every
+// name and format it acts on.
+func (m Manifest) validate(strict bool) error {
+	accepted := func(c Component, s string) bool {
+		if strict {
+			return ValidVersion(c, s)
+		}
+		return SafeVersion(s)
+	}
 	if m.Protocol != Protocol || m.Platform != "debian-13-amd64" || !release.ValidVersion(m.Version) {
 		return errors.New("unsupported release protocol, platform or version")
 	}
@@ -85,9 +141,26 @@ func (m Manifest) Validate() error {
 	if len(m.Sources) == 0 || len(m.Sources) > 64 {
 		return errors.New("release needs explicit tested sources")
 	}
+	for _, c := range Components {
+		a := m.Artifact(c)
+		if !accepted(c, a.Version) || !ValidDigest(a.SHA256) {
+			return fmt.Errorf("invalid %s artifact", c)
+		}
+	}
 	for _, v := range m.Sources {
 		if newer, err := release.Newer(v.VPN, m.Version); err != nil || !newer {
 			return errors.New("target VPN must be newer than every supported source")
+		}
+		for _, c := range Components {
+			if c == Monero && v.Monero == "" {
+				continue
+			}
+			from, to := v.Get(c), m.Artifact(c).Version
+			// Order is only defined between two versions in a known format.
+			// The strict check has required that format of both by here.
+			if !accepted(c, from) || (ValidVersion(c, from) && ValidVersion(c, to) && component.Compare(to, from) < 0) {
+				return fmt.Errorf("unsupported source or downgrade for %s", c)
+			}
 		}
 	}
 	seen := map[string]bool{}
@@ -100,6 +173,11 @@ func (m Manifest) Validate() error {
 	for _, h := range m.RecoveryFrom {
 		if !ValidDigest(h) {
 			return errors.New("invalid recovery release digest")
+		}
+	}
+	for _, c := range m.HostServices {
+		if strict && !slices.Contains(Components, c) {
+			return errors.New("unknown host-step service")
 		}
 	}
 	if m.Bridge != "" {
@@ -165,7 +243,7 @@ func Admission(data []byte, selected, current string, source Versions, failed st
 	if err := json.Unmarshal(data, &m); err != nil {
 		return m, "", err
 	}
-	if err := m.Validate(); err != nil {
+	if err := m.validate(false); err != nil {
 		return m, "", err
 	}
 	if !slices.Contains(m.Sources, source) {
@@ -185,6 +263,14 @@ func (m Manifest) Admit(source Versions, failedRelease string) error {
 	return m.admit(source, failedRelease)
 }
 
+// AdmitInstalled is Admit for a plan the installed side read with Admission.
+func (m Manifest) AdmitInstalled(source Versions, failedRelease string) error {
+	if err := m.validate(false); err != nil {
+		return err
+	}
+	return m.admit(source, failedRelease)
+}
+
 func (m Manifest) admit(source Versions, failedRelease string) error {
 	if !slices.Contains(m.Sources, source) {
 		return errors.New("this installed version has no tested transition in this release")
@@ -193,4 +279,24 @@ func (m Manifest) admit(source Versions, failedRelease string) error {
 		return errors.New("this release cannot repair the unfinished update, select Retry first")
 	}
 	return nil
+}
+
+// Target returns the expected versions after installing m from source.
+// An absent optional add-on stays absent.
+func (m Manifest) Target(source Versions) Versions {
+	v := Versions{VPN: m.Version}
+	if source.Monero != "" {
+		v.Monero = m.Monero.Version
+	}
+	return v
+}
+
+// Affected returns the installed components that this release must stop,
+// update or restart. An absent add-on is never enabled or affected.
+func (m Manifest) Affected(source Versions) []Component {
+	var out []Component
+	if source.Monero != "" && (source.Monero != m.Monero.Version || slices.Contains(m.HostServices, Monero)) {
+		out = append(out, Monero)
+	}
+	return out
 }
