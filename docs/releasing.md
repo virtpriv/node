@@ -2,23 +2,28 @@
 
 For maintainers and contributors. This page covers how a vpn release is built
 and published, the update plan it carries, and how a managed update runs on a
-node. Owners
-updating their node read [Updating Your Node](updating.md).
+node. Owners updating their node read [Updating Your Node](updating.md).
 
-A managed update replaces the `vpn` program on Debian 13 amd64. A plan can
-also name changes to the machine, called host steps. This release implements
-none.
+vpn's managed updater coordinates `vpn`, optional installed Monero (`monerod`),
+and explicitly implemented host changes on Debian 13 amd64. This release
+implements no host steps. Base-only nodes (and `vpn`-only releases) keep the
+fast 3-step `vpn`-only update and never download or touch Monero.
 
 ## Release authoring
 
 The release archive contains `vpn` and `update.json`. The vpn signature over
-the release manifest authenticates both through the archive checksum.
-Discovery of a GitHub release alone never authorizes installation.
+the release manifest authenticates both through the archive checksum. When a
+node has the Monero add-on enabled and the release upgrades Monero, the
+`monerod` archive is taken from the owner's releases folder or downloaded
+through Tor, and checked against the archive hash pinned in the release and
+named in `update.json`. That hash is checked against upstream's clearsigned
+`hashes.txt` at the bump with `go run ./cmd/pincheck` against binaryFate's
+PGP key. Discovery of a GitHub release alone never authorizes installation.
 
-The signature check follows one rule. The pinned signer counts only when gpg
-reports its signature as good. A signature made with a revoked key, or a
-revoked signing subkey, never counts, whatever date the signature carries. An
-expired key still counts.
+Every signature check, vpn's on the node and Monero's in `pincheck`, follows
+one rule. A pinned signer counts only when gpg reports its signature as good.
+A signature made with a revoked key, or a revoked signing subkey, never
+counts, whatever date the signature carries. An expired key still counts.
 
 The node reads the vpn release key from two places on every review: the file
 `keys/ripsline.asc` in this repository and keys.openpgp.org. It uses both
@@ -39,11 +44,13 @@ GOTOOLCHAIN=local go run ./cmd/release -sign VERSION path/to/tested-update-plan.
 ```
 
 The command refuses a Git checkout with changes or with files Git does not
-ignore. It validates the plan against the version being built and refuses a
-plan that names a host step, then builds and packages vpn. It ignores Go
-settings saved with `go env -w`, so set any you need, such as `GOPROXY`, in
-the shell. The exact reviewed plan bytes go into the archive. A build without
-a plan produces a bootstrap archive without a managed plan.
+ignore. It validates the plan against the version being built, the pinned
+Monero version and archive SHA-256 in `internal/component/versions.go`, and
+implemented host steps (refusing any host step in this release), then builds
+and packages vpn. It ignores Go settings saved with `go env -w`, so set any
+you need, such as `GOPROXY`, in the shell. The exact reviewed plan bytes go
+into the archive. A build without a plan produces a bootstrap archive without
+a managed plan.
 
 With `-sign` the command signs the manifest with the release key in your local
 GPG keyring, which can prompt through your normal GPG setup, then checks the
@@ -66,23 +73,30 @@ The plan has these fields:
 | `version` | Canonical vpn version without `v`: `MAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH-rc.N`, where N is a positive integer without leading zeros |
 | `platform` | `debian-13-amd64` |
 | `summary` | Short plain-text release explanation |
-| `minimum_free_mib` | Free space, at least 1024 MiB, that must remain where the update's files are kept, under `/var/lib/vpn/private/updates`. Checked before the program is replaced |
-| `sources` | The exact tested versions this release updates from, each an object with `vpn` |
+| `minimum_free_mib` | Free space, at least 1024 MiB, that must remain on the update staging filesystem (`/var/lib/vpn/private/updates`) and on `/var/lib/monero` when Monero is affected. Checked before downloading (when Monero is affected) and again before any service stops or `vpn` is replaced |
+| `sources` | Exact tested objects containing `vpn` and optional `monero`. An empty or omitted `monero` version means the Monero add-on is not installed |
+| `monero` | Object with four-part numeric `version` and lowercase upstream archive `sha256`, both equal to the values pinned in `internal/component/versions.go` at the release commit |
 | `host_steps` | Ordered operation IDs implemented in the target worker. This release implements none |
+| `host_services` | Optional affected component names (such as `monero`) for host steps. Absent add-ons are never enabled or affected |
 | `recovery_from` | Optional exact vpn archive digests this release can repair |
 | `bridge` | Optional earlier vpn version. A node this plan does not admit is told to install that release first. The bridge of a stable release must be stable |
 
-Do not mark a transition tested merely because it compiles. Unit tests do not
-certify a transition. Each supported source needs its own update test on a
-node. Older or equal vpn releases are refused.
+Do not invent checksums or mark a transition tested merely because it compiles.
+Unit tests do not certify a transition. Each supported source combination needs
+its own update test on a node, including Monero database compatibility when
+`monero` changes. Sources are complete combinations, not independently mixed
+version ranges. Component downgrades and older or equal vpn releases are
+refused.
 
-Each stable release admits the stable release directly before it and names
-that release as its `bridge`. A node that skipped releases is guided through
-them one at a time. Every hop is a full reviewed update with its own download.
-When the releases in between made no host step, a release should also admit
-those older sources, so that a node behind by several releases updates in one
-step. Each admitted source still needs its own transition test, which is light
-when no host change is skipped.
+Each stable release admits the stable release directly before it, both without
+Monero and with its pinned Monero version, and names that release as its
+`bridge`. A node that skipped releases is guided through them one at a time.
+Every hop is a full reviewed update with its own downloads. When the releases
+in between changed only `vpn`, with the same Monero version and no host step,
+a release should also admit those older sources, so that a node behind by
+`vpn`-only releases updates in one step. Each admitted source still needs its
+own transition test, which is light when no component or host change is
+skipped.
 
 There is no host operation in this release. The release command and the
 worker both refuse a plan that names one. A host operation requires
@@ -99,10 +113,10 @@ and TUI updates one release source without another packaging process.
 
 Publish numbered candidates, with a tag that ends in `-rc.N`, as GitHub
 prereleases in the existing vpn repository. Use the normal release signing
-key, archive layout and signed plan. Upload all three release assets to a
-draft before publishing. The RC suffix and GitHub's prerelease flag are both
-required by the publishing process. Keep published tags and assets unchanged.
-Any revised candidate receives a new RC number.
+key, archive layout, component verification and signed plan. Upload all three
+release assets to a draft before publishing. The RC suffix and GitHub's
+prerelease flag are both required by the publishing process. Keep published
+tags and assets unchanged. Any revised candidate receives a new RC number.
 
 Normal discovery uses GitHub's latest stable release and rejects RC tags,
 drafts and prereleases. It caches stable discovery for up to 24 hours. Each
@@ -123,14 +137,18 @@ A node also takes a release's three files from the owner's releases folder,
 copies them into its private folder before checking them, follows no link out
 of the folder and reads only regular files, the archive up to 2 GiB and the
 other files up to 1 MiB. The owner's `ripsline.asc` there is used only when
-neither key source gives the pinned key. Every installed node reads that path
-and the release file names, so they never change.
+neither key source gives the pinned key. When an update upgrades Monero, the
+worker also takes `monero-linux-x64-vVERSION.tar.bz2` from `/home/vpn/releases`
+if present and checks it against the pinned hash before unpacking. Every
+installed node reads that path and the release file names, so they never
+change.
 
 Use only disposable test nodes. For the first release, fresh-install an RC
-baseline, then use the TUI to update to a later RC. For subsequent releases,
-test each supported stable source directly to the new RC. RC-to-RC success
-alone does not certify the update from the stable source. If a candidate
-fails after the program may have been replaced, the same corrective-release
+baseline, then use the TUI to update to a later RC, testing both a base-only
+node and a node with Monero enabled. For subsequent releases, test each
+supported stable source directly to the new RC. RC-to-RC success alone does
+not certify the update from the stable source. If a candidate fails after host
+changes may have begun, the same database preservation and corrective-release
 requirements apply as for stable updates.
 
 After RC qualification, build and sign the final stable version and its exact
@@ -147,13 +165,13 @@ downgrade and remains refused.
 ## Runtime and recovery
 
 Prepare Update is a job of the vpn API: `vpnd` starts it in its own service,
-which verifies the vpn archive before the TUI shows its plan. Leaving the
-screen does not stop it, and the review comes back from its record. Approval
-binds the archive, the installed vpn version, the configuration hash, and any
-previous failed update. Each review has its own token, so a second terminal
-cannot silently change what the first terminal approves. A new review replaces
-every earlier one, so Install on an older review in another terminal is
-refused.
+which observes the installed `vpn` and (when enabled) `monerod` versions and
+verifies the vpn archive before the TUI shows its plan. Leaving the screen
+does not stop it, and the review comes back from its record. Approval binds
+the archive, the observed versions, the configuration hash, and any previous
+failed update. Each review has its own token, so a second terminal cannot
+silently change what the first terminal approves. A new review replaces every
+earlier one, so Install on an older review in another terminal is refused.
 
 On acceptance, vpn saves the update's record under
 `/var/lib/vpn/private/updates` with its job ID, retains the working launcher,
@@ -165,21 +183,53 @@ remain available. An unfinished record keeps every other change out even if
 its worker has exited, and Start and Retry are refused while another job runs.
 Root's independent maintenance authority remains.
 
-The worker runs three steps, and every run does all three. "Check the node"
-requires that the node's settings load and are the ones the review was made
-for. "Check free space" counts each filesystem once: the plan's free space
-where the update's files are kept, and 1024 MiB plus the new program where
-`vpn` is installed. "Finish VPN update" checks the approved program against
-its hash, copies it over `/usr/local/bin/vpn` and checks the hash again. The
-two checks change nothing, and copying the same bytes again is safe, so a run
-after a power cut or a Retry starts again at the first step. An update does
-not touch Tor or SSH and does not request a host reboot. A `vpnd` still in
-memory after it refuses its next request and exits, and the socket starts the
-new program.
+When no managed service is affected (a base-only node or a `vpn`-only release),
+the worker runs three steps, and every run does all three: "Check the node",
+"Check free space", and "Finish VPN update". It verifies that the node's
+settings still load and match the reviewed configuration hash, checks free
+space on staging and `/usr/local/bin`, checks the approved `vpn` binary
+against its hash, atomically replaces `/usr/local/bin/vpn`, and verifies the
+hash again. No Monero archive is downloaded and `monerod` is never touched.
 
-A refusal at one of the two checks leaves the node as it was. It can be
-retried, after freeing space for example, or canceled. After a complete update
-the release plan and the job record remain.
+When Monero is affected, the worker runs the guarded service workflow:
+
+1. **Check the node:** verifies that the node's settings still match the
+   reviewed hash and checks `/proc/<pid>/exe` against `/usr/local/bin/monerod`
+   so a stopped or externally replaced `monerod` refuses the update while it
+   can still be canceled.
+2. **Download and verify release files:** checks floor free space before
+   downloading, takes `monero-linux-x64-vVERSION.tar.bz2` from
+   `/home/vpn/releases` or downloads it over Tor, verifies its pinned SHA-256,
+   extracts only `monerod`, and records the extracted binary's SHA-256.
+3. **Check free space:** counts each filesystem once across staging,
+   `/var/lib/monero`, and `/usr/local/bin` (1024 MiB floor plus the staged
+   `monerod` and `vpn` binary sizes). A refusal leaves `monerod` untouched;
+   before host changes begin, staged files are discarded and the update can be
+   canceled.
+4. **Prepare services and Stop monero:** records `host_changes_begun` before
+   writing `/etc/systemd/system/monerod.service.d/90-vpn-update.conf`
+   (`ConditionPathExists=/run/vpn/update-allow-monero` and `Restart=no`),
+   reloads systemd, and stops `monerod.service`, requiring `MainPID=0`,
+   `ControlPID=0`, `ActiveState=inactive`, and `Result=success`.
+5. **Install new files:** re-verifies the staged `monerod` hash, atomically
+   replaces `/usr/local/bin/monerod` (mode `0755`), and verifies the installed
+   hash. No data directory (`/var/lib/monero`) is copied back, deleted, or
+   restored.
+6. **Start and check monero:** durably records that `monerod` may have run
+   before writing `/run/vpn/update-allow-monero`, starts `monerod.service`,
+   immediately removes the permit file, and polls loopback RPC `get_info` on
+   `127.0.0.1:18081` until `monerod` runs the installed inode and reports
+   `status: "OK"`, `mainnet: true`, `nettype: "mainnet"`, and the exact target
+   version (`X.Y.Z.W` or `X.Y.Z.W-release`). Chain synchronization is normal
+   runtime progress and does not block readiness.
+7. **Finish VPN update:** re-checks the running `monerod` inode, verifies and
+   atomically replaces `/usr/local/bin/vpn`, verifies `/usr/local/bin/vpn`,
+   removes the temporary systemd guard drop-in, reloads systemd, marks the
+   update complete, and removes staged component files.
+
+An update does not touch Tor or SSH and does not request a host reboot. A
+`vpnd` still in memory after completion refuses its next request and exits,
+and the socket starts the new program.
 
 A new review first removes every earlier review's record, the files of
 earlier reviews that never became an update and the folder of a review that
@@ -188,19 +238,26 @@ this, so a later release keeps everything its update needs inside its own
 job's folder, makes no other folder there named by a 64 character digest or
 starting with `prepare-`, and needs no review record after Start.
 
-The worker records that host changes have begun before it replaces the
-program. Until then a failed or refused update can be canceled, releasing the
-maintenance restriction without changing the running node. Afterwards
-cancellation is refused, and completion or repair is required instead. A
-corrective job starts with the failed update's record of this, so it stays
-uncancellable.
+Once `host_changes_begun` is saved (before the first service guard on a Monero
+update, or before replacing `/usr/local/bin/vpn` on a 3-step update),
+cancellation is refused, and completion or repair is required instead. On a
+Monero update, any failure after host changes begin quarantines `monerod`
+(keeps the guard in place and stops `monerod.service`). Because permits live
+under `/run`, a reboot closes the gate so an unverified binary cannot start
+independently of recovery. An uncertain start interrupted by a reboot or
+crash is checked against the surviving process; if absent, the worker records
+`start_interrupted` and requires an explicit Continue/Retry.
 
-A failed update waits for an explicit Retry, which uses the same approved
-release. After a restart of the machine, the launcher hands an unfinished
+A failed update waits for an explicit Retry (or Continue for an interrupted
+start), which uses the same approved release and preserves `may_have_run`
+history. After a restart of the machine, the launcher hands an unfinished
 update that has not failed to its worker again. Corrective releases must
-acknowledge the exact failed release in `recovery_from` and the installed
-version in `sources`. A corrective release is not a generic force-update or
-rollback option.
+acknowledge the exact failed release in `recovery_from` and the observed
+installed version combination in `sources`. A corrective worker reads the
+retained `result.json` chain from earlier failed updates to inherit their
+`affected` services, `may_have_run` history, and `host_changes_begun`
+boundary. A corrective release is not a generic force-update or rollback
+option.
 
 ## Installed vpnd and later releases
 
@@ -212,22 +269,22 @@ installed side writes `job_id` and `accepted` at Start, and the worker writes
 `ended` when the update completes. They act on three phase words, `failed`,
 `complete` and `canceled`, and treat any other as work in progress. Retry only
 sets `phase` to `retry`, and the worker decides where to resume. Cancel sets
-`phase` to `canceled`, the step text and `ended`. Both remove `error`, `next`
-and `advice`, write `updated` and keep every other field as the worker wrote
-it. A worker may add fields, phases and steps, but must keep these meanings
-for as long as its plan admits a source with this `vpnd`.
+`phase` to `canceled`, the step text and `ended`. Both remove `error`,
+`failure`, `next` and `advice`, write `updated` and keep every other field as
+the worker wrote it. A worker may add fields, phases and steps, but must keep
+these meanings for as long as its plan admits a source with this `vpnd`.
 
 For Node Updates only, `vpnd` also passes `steps`, `step_number`,
-`step_starts`, `step_ends`, `next` and `advice`, each only in a shape it can
-read, and the last two only with an error. `step_starts` and `step_ends` hold
-when each listed step began and ended, no more entries than steps, none more
-than a minute ahead of the node's clock, no end before its start, and no end
-for a step that has not begun. `advice` is at most 400 characters of printable
-text and line breaks, its last part, after an empty line, the sentence that
-names the button. A worker sends `next` and `advice` together. `next` is
-`continue`, `retry` or `cancel`, the button the advice names, and `cancel`
-only before host changes began. Each value keeps its meaning in every release.
-No worker of this release sends `continue`. A later worker may add `next`
+`step_starts`, `step_ends`, `failure`, `next` and `advice`, each only in a
+shape it can read, and the last three only with an error. `step_starts` and
+`step_ends` hold when each listed step began and ended, no more entries than
+steps, none more than a minute ahead of the node's clock, no end before its
+start, and no end for a step that has not begun. `advice` is at most 400
+characters of printable text and line breaks, its last part, after an empty
+line, the sentence that names the button. A worker sends `next` and `advice`
+together. `next` is `continue`, `retry` or `cancel`, the button the advice
+names, and `cancel` only before host changes began. Each value keeps its
+meaning in every release. A later worker may add failure codes and `next`
 values: `vpnd` passes them, and a screen that does not know the value, or did
 not get both, uses its own release's next step and words for the failure. The
 screen scrolls the list, so a worker may list as many steps as it needs.
@@ -237,25 +294,30 @@ version or read the node configuration. They hand the job to the worker, which
 makes its own checks. A later worker can therefore change either part way
 through an update and still be resumed.
 
-`vpnd` likewise ignores plan fields it does not know, and still enforces the
-exact source, newer-version and recovery checks. The worker reads the approved
-plan bytes in full and refuses a plan it does not completely understand. A
-plan with a later `protocol` number than `vpnd` knows is refused with "this
-release needs a newer VPN first, see its release notes". A plan with an
-earlier number, such as a plan of the Bitcoin and Lightning node on a base
-node, is refused with "this release was made for an older VPN and cannot
-update this node". A plan that names a `bridge` the node can install first
-gets neither sentence. The node is told to install that release first. A
-corrective worker can read the failed update's retained record, `result.json`
-in that update's folder.
+`vpnd` likewise ignores plan fields and `host_services` names it does not
+know, accepts component versions in later safe formats so a repair can be
+reviewed after a partial update, and still enforces exact source, newer-version
+and recovery checks (and refuses component downgrades when both versions use a
+format it knows). The worker reads the approved plan bytes in full and refuses
+a plan it does not completely understand. A plan with a later `protocol` number
+than `vpnd` knows is refused with "this release needs a newer VPN first, see
+its release notes". A plan with an earlier number, such as a plan of the
+Bitcoin and Lightning node on a base node, is refused with "this release was
+made for an older VPN and cannot update this node". A plan that names a
+`bridge` the node can install first gets neither sentence. The node is told to
+install that release first. A corrective worker reads the failed update's
+retained record, `result.json` in that update's folder.
 
 ## Limits
 
-Local tests exercise release admission, approval identity, selected tar members,
-durable replacement, shared locking, and interruption before and after the
-program is replaced. They simulate process loss and reboot, but do not prove
-native systemd behavior or a released artifact's signature.
+Local tests exercise release admission, approval identity, selected tar
+members, pinned-hash staging, durable replacement, shared locking, service
+guard/stop/start/health checks, quarantine, repair-chain inheritance, and
+interruption before and after worker side effects. They simulate process loss
+and reboot, but do not prove native systemd behavior, upstream database
+migrations, or a released artifact's signature.
 
-This worker does not yet implement Debian package migrations, replacement of
-the pinned release key, or reboot-requiring host changes. Those need explicit
-release operations and their own validation.
+This worker does not yet implement Debian package migrations, automatic
+database restoration, replacement of the pinned release key, or
+reboot-requiring host changes. Those need explicit release operations and
+their own validation.

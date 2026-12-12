@@ -149,6 +149,19 @@ a `Wants=` drop-in on `tor@default.service`) to run `vpn register-monero-onion`
 whenever Tor starts or restarts. The RPC password and `.onion` hostname are
 staged under `/var/lib/vpn/state/` (`root:vpn` 0640) for the unprivileged TUI.
 
+Managed Node Updates upgrade `/usr/local/bin/monerod` only when Monero is
+enabled and the release changes it; base-only nodes and `vpn`-only releases
+stay on the 3-step `vpn`-only path. Before touching `monerod`, the worker
+checks `/proc/<pid>/exe` against `/usr/local/bin/monerod`, stages and verifies
+the pinned `.tar.bz2` archive, checks free space on staging, `/usr/local/bin`,
+and `/var/lib/monero`, guards `monerod.service` with
+`/etc/systemd/system/monerod.service.d/90-vpn-update.conf` and a transient
+permit `/run/vpn/update-allow-monero`, requires a clean stop, atomically
+replaces `/usr/local/bin/monerod`, verifies loopback `get_info` (`mainnet:
+true`, `status: "OK"`, target version) on `127.0.0.1:18081`, and only then
+commits `/usr/local/bin/vpn` and releases the guard. See
+[Releasing](releasing.md) for the full update contract.
+
 ## Directory layout
 
 Everything vpn writes on the machine is in the three tables below. They hold
@@ -160,7 +173,7 @@ vpn's own files.
 | Path | Contents |
 | --- | --- |
 | /usr/local/bin/vpn | The program. A Node Update replaces it |
-| /usr/local/bin/monerod | The pinned Monero daemon binary, installed when the Monero add-on is enabled |
+| /usr/local/bin/monerod | The pinned Monero daemon binary, installed when the Monero add-on is enabled and upgraded by Node Updates |
 | /etc/vpn/config.json | Root-owned, written when the install finishes, root:vpn mode 0640. Holds schema version and enabled add-on flags (`monero_enabled`) |
 | /etc/monero/monerod.conf | Monero daemon settings, `monero:monero` mode 0640, written when the Monero add-on is enabled |
 | /etc/apt/apt.conf.d/99-vpn-apt-tor | apt through Tor only, with plain http and https off, and apt pointed at vpn's folder of sources |
@@ -175,6 +188,7 @@ vpn's own files.
 | /etc/systemd/system/tor@default.service.d/90-vpn-restart.conf | Tor restarted 30 seconds after a crash |
 | /etc/systemd/system/tor@default.service.d/95-vpn-monero-onion.conf | Wants `vpn-monero-onion.service` whenever Tor starts (Monero add-on) |
 | /etc/systemd/system/monerod.service | Hardened systemd unit for `monerod` (Monero add-on) |
+| /etc/systemd/system/monerod.service.d/90-vpn-update.conf | Temporary drop-in disabling automatic restarts and requiring `/run/vpn/update-allow-monero` while a Node Update upgrades `monerod` (removed on completion) |
 | /etc/systemd/system/vpn-monero-onion.service | Oneshot unit running `vpn register-monero-onion` bound to `tor@default.service` (Monero add-on) |
 | /etc/systemd/journald.conf.d/zz-vpn-journal.conf | System logs kept on disk |
 | /etc/systemd/system/vpnd.socket and vpnd.service | The units of vpnd, the node's root service |
@@ -197,6 +211,7 @@ vpn's own files.
 | /run/vpn/install.lock | Stable root-only runtime lock for one active base installer |
 | /run/vpnd.sock | vpnd's socket, root:vpn mode 0660, made by systemd from vpnd.socket |
 | /run/vpn/operations.lock | Root-only lock for accepting one change at a time, held by a Node Update while it runs |
+| /run/vpn/update-allow-monero | Short-lived root-only permit created only while a Node Update starts `monerod.service`, removed immediately afterwards and cleared by reboot |
 | /run/vpn/promise-facts.json | Root-only copy of the last answers on the promise facts, so `vpn.log` gets a line only when one changes. Gone after a restart |
 | /var/log/vpn.log | Application log, its lines marked install, verify, tui or system, rotated by /etc/logrotate.d/vpn past 10 MB, copied then emptied in place, four compressed copies |
 
