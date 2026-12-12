@@ -1,36 +1,12 @@
-# Contributing to Virtual Private Node
-
-Thanks for your interest in contributing. This project exists to make running a hardened Debian and Tor server as frictionless as possible, and contributions from the community are welcome.
-
-## Code of conduct
-
-This project follows the [Contributor Covenant](https://www.contributor-covenant.org/version/2/1/code_of_conduct/). Be respectful, assume good faith, and focus discussions on what's best for the project and its users.
+# Contributing
 
 ## Reporting security issues
 
-**Do not file security issues as public GitHub issues.** If you discover a vulnerability that could compromise node integrity or an owner's privacy, please disclose it privately first. See [SECURITY.md](SECURITY.md) for the full security disclosure policy.
+**Do not file security issues as public GitHub issues.** Disclose them
+privately as described in [SECURITY.md](SECURITY.md).
 
-For non-security bugs, open a GitHub issue with steps to reproduce, expected vs actual behavior, and your environment.
-
-## Ways to contribute
-
-### Good first issues
-
-Issues tagged [`good first issue`](https://github.com/virtpriv/node/labels/good%20first%20issue) are scoped to be approachable without deep knowledge of the codebase. Typical examples: small UI tweaks, documentation improvements, accessibility polish.
-
-Issues tagged [`help wanted`](https://github.com/virtpriv/node/labels/help%20wanted) are good for contributors who want to tackle something meatier.
-
-### Translations
-
-The TUI is currently English-only. If you'd like to help translate it into another language, open an issue to discuss. Translation work is especially welcome.
-
-### Documentation
-
-Documentation improvements are always welcome. This includes fixing typos, clarifying confusing sections, adding examples, or translating docs. The `README.md` and every guide in `docs/` are fair game.
-
-### Bug reports and feature requests
-
-Open an issue with as much context as you can. Screenshots help for TUI bugs. For feature requests, describe the user problem first, then your proposed solution.
+For non-security bugs, open a GitHub issue with steps to reproduce, expected
+vs actual behavior, and your environment.
 
 ## Development and validation
 
@@ -131,5 +107,3 @@ docs: document conventional commit policy
 - Prefer explicit behavior over clever abstractions.
 - Document non-obvious decisions, security boundaries, and invariants.
 - Keep TUI text reasonably narrow for supported terminal layouts.
-
-Thanks for helping.

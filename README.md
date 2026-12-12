@@ -1,32 +1,23 @@
 # Virtual Private Node
 
-A hardened Debian and Tor base.
+A hardened Debian and Tor base with an optional pruned, Tor-only Monero node.
 Tor, a firewall, SSH login protection and automatic security updates on
 Debian 13, set up by one installer.
 
 ## Project status
 
-**The `main` branch is a hardened Debian and Tor base. It has no release
-yet.**
+The `v0.8.0` release line is a hardened Debian 13 and Tor base with an optional
+Monero node add-on. See [Release Verification](docs/verifying.md) to install.
 
-This page and the guides describe that base. There is nothing to download
-for it yet. The install steps apply once its first release is published.
-
-The Bitcoin and Lightning node of this project ended at the tag
-`bitcoin-final`. v0.7.0 was not released. Its candidates, `v0.7.0-rc.1` to
-`v0.7.0-rc.13`, are test builds of that node.
-
-That node is not maintained. Bitcoin Core and LND get no further updates
-from this project. Do not put funds on a node installed from this
-repository, from a candidate or from an earlier release.
-
-The earlier releases, up to v0.6.3, install a program called rlvpn. They are
-not maintained either. If you run one, [MIGRATION.md](MIGRATION.md) explains
-how to move your funds off it.
+The earlier Bitcoin and Lightning node of this project ended at the tag
+`bitcoin-final`. v0.7.0 was not released (`v0.7.0-rc.1` to `v0.7.0-rc.13` are
+retired test builds of that node), and releases up to v0.6.3 install a program
+called rlvpn. None of those releases are maintained. If you run one,
+[MIGRATION.md](MIGRATION.md) explains how to move your funds off it.
 
 ## What gets installed
 
-- **Tor:** updates and every download once the installer has set up Tor go through Tor. The exceptions are listed under [Privacy & Network Traffic](#privacy--network-traffic). On the base install Tor carries outgoing traffic only with no onion address; the optional Monero add-on registers a private Tor v3 hidden service for remote wallet RPC
+- **Tor:** updates and every download once the installer has set up Tor go through Tor. The exceptions are listed under [Privacy & Network Traffic](#privacy--network-traffic). On the base install Tor carries outgoing traffic only with no onion address, the optional Monero add-on registers a private Tor v3 hidden service for remote wallet RPC
 - **UFW firewall:** deny all incoming except SSH
 - **fail2ban:** brute force protection
 - **Unattended upgrades:** automatic Debian updates, security fixes included, checked every day, with a restart right after when an update needs one
@@ -90,7 +81,7 @@ For maintainers and contributors: [How vpn Works Inside](docs/developing.md),
 - Fail2ban: SSH brute-force protection on the same ports. A port you add to sshd later needs its own ufw rule and jail port
 - Root SSH disabled by the installer
 - SSH password controls apply to `vpn`. Other accounts retain their host password-authentication policy. Keyboard-interactive authentication and X11 forwarding are disabled for `vpn`. Native password changes require the current account password.
-- Tor runs with Debian's own settings. Its control socket is open only to root and to Tor itself; the installer's Tor check and the optional Monero add-on's hidden service registration use it without modifying `/etc/tor/torrc`
+- Tor runs with Debian's own settings. Its control socket is open only to root and to Tor itself, the installer's Tor check and the optional Monero add-on's hidden service registration use it without modifying `/etc/tor/torrc`
 - vpn is checked by its release signature, before the install and at every update. Optional add-on binaries (Monero) are checked strictly against the SHA-256 hash pinned in the signed vpn release (verified against upstream GPG signatures with `cmd/pincheck`). Everything else comes from Debian's packages, which apt checks against Debian's keys
 - Unattended upgrades of Debian's packages, security fixes included, checked every day, with an automatic restart right after when an update needs one, held off while an install, Update Packages or a node update runs
 - Base packages upgraded during install, through Tor and behind the firewall, to close CVE windows on stale server images

@@ -10,10 +10,9 @@ Managed release archives also contain `update.json`. Its integrity is covered
 by the same signed archive checksum. The node verifies that plan before it
 shows the review. See [Updating Your Node](updating.md).
 
-The base has no release yet, so there is nothing to download with these
-steps today. The `v0.7.0` candidates are test builds of the Bitcoin and
-Lightning node, and releases up to v0.6.3 ship a program called rlvpn.
-Neither is installed with these steps.
+Use these steps for `v0.8.0` and later releases. The `v0.7.0` candidates are
+test builds of the retired Bitcoin and Lightning node, and releases up to
+v0.6.3 ship a program called rlvpn, neither is installed with these steps.
 
 ### 1. Install Tor
 
