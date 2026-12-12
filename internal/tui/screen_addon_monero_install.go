@@ -246,8 +246,8 @@ func (s *MoneroInstallScreen) View(w, h int) string {
 	p.line(" " + theme.Value.Render("  * Create a Tor hidden service for remote wallet RPC (port 18089)"))
 	p.line(" " + theme.Value.Render("  * Start monerod and register it under System -> Services"))
 	p.blank()
-	p.dim("Downloads over Tor, or uses " + component.ArchiveName(component.Monero, component.MoneroVersion))
-	p.dim("from " + paths.ReleasesFolder + " if present and matching the pinned hash.")
+	p.dimWrap("Downloads over Tor, or uses " + component.ArchiveName(component.Monero, component.MoneroVersion) +
+		" from " + paths.ReleasesFolder + " if present and matching the pinned hash.")
 
 	return p.renderWithBottomButtons(
 		[]string{"Cancel", "Proceed"},
@@ -293,7 +293,7 @@ func (s *MoneroInstallScreen) viewProgress(w, h int) string {
 
 	p.blank()
 	if !s.done {
-		p.dim("You may leave this tab while installation continues in the background.")
+		p.dimWrap("You may leave this tab while installation continues in the background.")
 		return p.render()
 	}
 
@@ -301,7 +301,7 @@ func (s *MoneroInstallScreen) viewProgress(w, h int) string {
 	case app.JobCompleted:
 		p.success("Monero installed and started.")
 		p.blank()
-		p.dim("Open Monero to see sync progress and remote wallet Tor credentials.")
+		p.dimWrap("Open Monero to see sync progress and remote wallet Tor credentials.")
 	case app.JobNotStarted:
 		p.warnWrapWords(withReason("Monero installation was not started; nothing was changed", s.errText))
 	case app.JobUnconfirmed:
