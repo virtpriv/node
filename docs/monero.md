@@ -78,6 +78,25 @@ Configure your wallet as a remote node over Tor:
 Leave TLS/SSL disabled in your wallet's node settings: Tor v3 hidden services
 authenticate and encrypt the connection end-to-end by design.
 
+## Updating Monero
+
+New `monerod` versions are delivered through **System → Updates → Node
+Updates** alongside vpn releases. See [Updating Your Node](updating.md).
+
+- **Data and hidden service stay intact:** upgrades replace only
+  `/usr/local/bin/monerod`. Your pruned blockchain in `/var/lib/monero`, RPC
+  password, and `.onion` address are untouched.
+- **Brief restart only when Monero changes:** `vpn`-only releases do not
+  restart `monerod`. When a release bumps Monero, the review screen shows
+  `Monero: <old> → <new>` and warns that Monero restarts during the update.
+- **Keep `monerod` running before updating:** the updater verifies the running
+  `monerod` process before changing anything. If `monerod` is stopped, start
+  it under **System → Services** first.
+- **Bringing the archive yourself:** you can copy
+  `monero-linux-x64-v<version>.tar.bz2` into `/home/vpn/releases/` before
+  installing an update; the updater checks it against the pinned SHA-256 hash
+  before stopping `monerod`.
+
 ## Privacy & Security
 
 - **Tor-only outbound traffic:** `monerod` runs with `proxy=127.0.0.1:9050`
