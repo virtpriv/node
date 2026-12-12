@@ -636,3 +636,93 @@ func TestContinueDuringAStatusCheckResumes(t *testing.T) {
 		t.Fatal("the late answer left the screen busy")
 	}
 }
+
+func TestMoneroReviewShowsVersionsAndRestartOnlyWhenAffected(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	m := protocol.Manifest{
+		Version: "0.8.1",
+		Summary: "Updates Monero.",
+		Monero:  protocol.Artifact{Version: "0.18.5.5", SHA256: id},
+	}
+
+	t.Run("Monero upgraded", func(t *testing.T) {
+		ctx := &ScreenContext{Version: "0.8.0"}
+		s := NewNodeUpdateScreen(ctx)
+		s.review = &protocol.Review{
+			Token: id, Source: protocol.Versions{VPN: "0.8.0", Monero: "0.18.5.4"}, Manifest: m,
+		}
+		_, content := drawNodeUpdates(t, ctx, s)
+		for _, want := range []string{"VPN: 0.8.0 → 0.8.1", "Monero: 0.18.5.4 → 0.18.5.5", "Monero restarts during the update.", "Downloads go through Tor."} {
+			if !readable(content, want) {
+				t.Errorf("missing %q on review screen:\n%s", want, strings.Join(content, "\n"))
+			}
+		}
+	})
+
+	t.Run("Monero enabled but unchanged", func(t *testing.T) {
+		ctx := &ScreenContext{Version: "0.8.0"}
+		s := NewNodeUpdateScreen(ctx)
+		s.review = &protocol.Review{
+			Token: id, Source: protocol.Versions{VPN: "0.8.0", Monero: "0.18.5.5"}, Manifest: m,
+		}
+		_, content := drawNodeUpdates(t, ctx, s)
+		if !readable(content, "Monero: 0.18.5.5 → 0.18.5.5") {
+			t.Errorf("missing unchanged Monero row:\n%s", strings.Join(content, "\n"))
+		}
+		if readable(content, "restarts during the update") {
+			t.Errorf("unchanged Monero warned of restart:\n%s", strings.Join(content, "\n"))
+		}
+	})
+
+	t.Run("base-only node", func(t *testing.T) {
+		ctx := &ScreenContext{Version: "0.8.0"}
+		s := NewNodeUpdateScreen(ctx)
+		s.review = &protocol.Review{
+			Token: id, Source: protocol.Versions{VPN: "0.8.0"}, Manifest: m,
+		}
+		_, content := drawNodeUpdates(t, ctx, s)
+		if readable(content, "Monero:") || readable(content, "restarts during the update") {
+			t.Errorf("base-only review mentioned Monero:\n%s", strings.Join(content, "\n"))
+		}
+	})
+}
+
+func TestMoneroFailureAdviceLeadsToExpectedButtons(t *testing.T) {
+	id := strings.Repeat("a", 64)
+
+	t.Run("stopped monerod focuses Cancel update", func(t *testing.T) {
+		client := &nodeUpdateClientStub{status: protocol.Status{
+			ID: id, Version: "0.8.1", Phase: "failed", Active: true, Cancellable: true,
+			Error:   "cancel this update and restart monero first: monero is not active",
+			Failure: &protocol.Failure{Code: protocol.FailureServiceNotRunning, Service: protocol.Monero},
+		}}
+		ctx := &ScreenContext{NodeUpdates: client, Version: "0.8.0"}
+		s := NewNodeUpdateScreen(ctx)
+		s.HandleMsg(s.Init()())
+		if got := s.buttons()[s.button]; got != "Cancel update" {
+			t.Fatalf("focused button = %q, want Cancel update", got)
+		}
+		_, content := drawNodeUpdates(t, ctx, s)
+		if !readable(content, "monerod is not running.") || !readable(content, "Select Cancel update, start monerod on the System tab, then review again.") {
+			t.Fatalf("missing monerod advice:\n%s", strings.Join(content, "\n"))
+		}
+	})
+
+	t.Run("interrupted start offers Continue", func(t *testing.T) {
+		client := &nodeUpdateClientStub{status: protocol.Status{
+			ID: id, Version: "0.8.1", Phase: "failed", Active: true,
+			Error:   "monero startup was interrupted",
+			Failure: &protocol.Failure{Code: protocol.FailureStartInterrupted, Service: protocol.Monero},
+		}}
+		s := NewNodeUpdateScreen(&ScreenContext{NodeUpdates: client, Version: "0.8.0"})
+		s.HandleMsg(s.Init()())
+		if got := s.buttons()[s.button]; got != "Continue" {
+			t.Fatalf("focused button = %q, want Continue", got)
+		}
+		cmd := pressNodeUpdateAction(t, s, "Continue")
+		s.HandleMsg(cmd())
+		if client.resumed != id {
+			t.Fatal("Continue did not resume interrupted Monero start")
+		}
+	})
+}

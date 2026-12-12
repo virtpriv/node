@@ -5,24 +5,27 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/virtpriv/node/internal/component"
 	"github.com/virtpriv/node/internal/update/files"
 	"github.com/virtpriv/node/internal/update/protocol"
 )
 
-// The worker runs only the plan of its own release, and no change to the
-// machine it does not implement. This release implements none, so a plan that
-// names one is refused before anything changes.
+// The worker runs only the plan of its own release, with its pinned Monero
+// version and archive hash, and no host step it does not implement.
 func TestWorkerRejectsPlanForDifferentBuild(t *testing.T) {
 	m := workflowFixture().Review.Manifest
 	if err := ValidateBuild(m, "0.7.1"); err != nil {
 		t.Fatal(err)
 	}
 	for name, change := range map[string]func(*protocol.Manifest){
-		"another version": func(m *protocol.Manifest) { m.Version = "0.7.2" },
-		"a host step":     func(m *protocol.Manifest) { m.HostSteps = []string{"unsupported-host-change"} },
+		"another version":     func(m *protocol.Manifest) { m.Version = "0.7.2" },
+		"another Monero":      func(m *protocol.Manifest) { m.Monero.Version = "0.18.9.0" },
+		"another Monero hash": func(m *protocol.Manifest) { m.Monero.SHA256 = strings.Repeat("b", 64) },
+		"a host step":         func(m *protocol.Manifest) { m.HostSteps = []string{"unsupported-host-change"} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := m
@@ -126,12 +129,12 @@ func workerFiles(t *testing.T, j *job) (string, string) {
 	return root, binary
 }
 
-// The program is replaced only by the bytes the owner approved, and never
-// through a file another user could have changed.
-func TestCommitRequiresVerifiedBytes(t *testing.T) {
-	for _, failure := range []string{"", "worker", "destination"} {
+// The program is replaced only after affected processes pass their final check
+// and verified bytes are copied, and service guards stay until publication.
+func TestCommitRequiresLiveComponentsAndVerifiedBytes(t *testing.T) {
+	for _, failure := range []string{"", "monero", "worker", "destination", "guards"} {
 		t.Run("failure="+failure, func(t *testing.T) {
-			j := workflowFixture()
+			j := moneroWorkflowFixture()
 			root, binary := workerFiles(t, j)
 			if failure == "worker" {
 				if err := os.WriteFile(filepath.Join(j.dir(root), "vpn"), []byte("changed"), 0700); err != nil {
@@ -143,9 +146,37 @@ func TestCommitRequiresVerifiedBytes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := commitJob(root, binary, j)
+			injected := errors.New("injected boundary failure")
+			var checked []protocol.Component
+			released := false
+			err := commitJob(root, binary, j, func(c protocol.Component) error {
+				data, err := os.ReadFile(binary)
+				if err != nil || string(data) != "old VPN" {
+					t.Fatal("published before all process checks", err)
+				}
+				checked = append(checked, c)
+				if string(c) == failure {
+					return injected
+				}
+				return nil
+			}, func(components []protocol.Component) error {
+				if err := verifyHash(binary, j.WorkerHash); err != nil {
+					t.Fatal("released guards before verified publication", err)
+				}
+				if !slices.Equal(checked, j.Affected) || !slices.Equal(components, j.Affected) {
+					t.Fatal("omitted affected service")
+				}
+				released = true
+				if failure == "guards" {
+					return injected
+				}
+				return nil
+			})
 			if (err != nil) != (failure != "") {
 				t.Fatalf("wrong outcome: %v", err)
+			}
+			if slices.Contains([]string{"monero", "guards"}, failure) && !errors.Is(err, injected) {
+				t.Fatalf("lost boundary failure: %v", err)
 			}
 			if failure == "worker" && !strings.Contains(err.Error(), "integrity") {
 				t.Fatalf("wrong refusal: %v", err)
@@ -153,12 +184,14 @@ func TestCommitRequiresVerifiedBytes(t *testing.T) {
 			if failure == "destination" && !strings.Contains(err.Error(), "unsafe update path") {
 				t.Fatalf("wrong refusal: %v", err)
 			}
+			published := failure == "" || failure == "guards"
 			want := "old VPN"
-			if failure == "" {
+			if published {
 				want = "new VPN"
 			}
-			if data, readErr := os.ReadFile(binary); readErr != nil || string(data) != want {
-				t.Fatalf("wrong publication state: %q, err=%v", data, readErr)
+			data, readErr := os.ReadFile(binary)
+			if readErr != nil || string(data) != want || released != published {
+				t.Fatalf("wrong publication state: %q, guards=%v, err=%v", data, released, readErr)
 			}
 		})
 	}
@@ -198,6 +231,47 @@ func TestSpaceNeedsAreCombinedPerFilesystem(t *testing.T) {
 	}
 }
 
+func TestSpaceNeedsIncludeMoneroDataDirOnlyWhenAffected(t *testing.T) {
+	base := workflowFixture()
+	baseRoot, baseBin := workerFiles(t, base)
+	baseNeeds, err := spaceNeeds(baseRoot, baseBin, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range baseNeeds {
+		if n.path == dataDir(protocol.Monero) {
+			t.Fatalf("base-only update checked Monero data dir: %+v", baseNeeds)
+		}
+	}
+
+	mon := moneroWorkflowFixture()
+	monRoot, monBin := workerFiles(t, mon)
+	binDir := filepath.Join(mon.dir(monRoot), string(protocol.Monero), "bin")
+	if err := os.MkdirAll(binDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "monerod"), make([]byte, 4096), 0700); err != nil {
+		t.Fatal(err)
+	}
+	mon.BinaryHashes["monerod"] = component.MoneroArchiveSHA256
+	monNeeds, err := spaceNeeds(monRoot, monBin, mon)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawData, sawWrite := false, false
+	for _, n := range monNeeds {
+		if n.path == dataDir(protocol.Monero) {
+			sawData = true
+		}
+		if n.path == installDir && n.write == 4096 {
+			sawWrite = true
+		}
+	}
+	if !sawData || !sawWrite {
+		t.Fatalf("Monero space needs missing data dir or staged binary write: %+v", monNeeds)
+	}
+}
+
 // The update's first step refuses a node whose settings are not the ones the
 // owner reviewed the update for, or cannot be read.
 func TestNodeCheckRefusesChangedOrUnreadableSettings(t *testing.T) {
@@ -211,17 +285,17 @@ func TestNodeCheckRefusesChangedOrUnreadableSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	loads := func() error { return nil }
-	if err := checkNode(j, loads, path); err != nil {
+	if err := checkConfig(j, loads, path); err != nil {
 		t.Fatal("the reviewed settings were refused:", err)
 	}
 	unreadable := errors.New("config file: mode is 0600, want 0640")
-	if err := checkNode(j, func() error { return unreadable }, path); !errors.Is(err, unreadable) {
+	if err := checkConfig(j, func() error { return unreadable }, path); !errors.Is(err, unreadable) {
 		t.Fatalf("settings that cannot be read: %v", err)
 	}
 	if err := os.WriteFile(path, []byte(`{"schema": 2, "later": true}`), 0640); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkNode(j, loads, path); err == nil || !strings.Contains(err.Error(), "configuration changed") {
+	if err := checkConfig(j, loads, path); err == nil || !strings.Contains(err.Error(), "configuration changed") {
 		t.Fatalf("settings changed since the review: %v", err)
 	}
 }

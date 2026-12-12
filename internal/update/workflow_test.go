@@ -3,6 +3,7 @@ package update
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/virtpriv/node/internal/component"
+	"github.com/virtpriv/node/internal/host"
 	"github.com/virtpriv/node/internal/update/protocol"
 )
 
@@ -22,19 +24,44 @@ func workflowFixture() *job {
 		Summary: "Fixture only", MinimumFreeMiB: 2048, Sources: []protocol.Versions{source},
 		Monero: protocol.Artifact{Version: component.MoneroVersion, SHA256: component.MoneroArchiveSHA256},
 	}
-	return &job{Schema: jobSchema, Review: protocol.Review{Digest: h, Manifest: m, Source: source}, WorkerHash: h, PlanHash: h, ConfigHash: h, Phase: "accepted"}
+	return &job{
+		Schema: jobSchema, Review: protocol.Review{Digest: h, Manifest: m, Source: source},
+		WorkerHash: h, PlanHash: h, ConfigHash: h, Phase: "accepted",
+		Started: map[protocol.Component]bool{}, MayHaveRun: map[protocol.Component]bool{},
+		Completed: map[string]bool{}, BinaryHashes: map[string]string{}, Affected: m.Affected(source),
+	}
+}
+
+func moneroWorkflowFixture() *job {
+	h := strings.Repeat("a", 64)
+	source := protocol.Versions{VPN: "0.7.0", Monero: "0.18.5.4"}
+	m := protocol.Manifest{
+		Protocol: protocol.Protocol, Platform: "debian-13-amd64", Version: "0.7.1",
+		Summary: "Fixture only", MinimumFreeMiB: 2048, Sources: []protocol.Versions{source},
+		Monero: protocol.Artifact{Version: component.MoneroVersion, SHA256: component.MoneroArchiveSHA256},
+	}
+	return &job{
+		Schema: jobSchema, Review: protocol.Review{Digest: h, Manifest: m, Source: source},
+		WorkerHash: h, PlanHash: h, ConfigHash: h, Phase: "accepted",
+		Started: map[protocol.Component]bool{}, MayHaveRun: map[protocol.Component]bool{},
+		Completed: map[string]bool{}, BinaryHashes: map[string]string{}, Affected: m.Affected(source),
+	}
 }
 
 // workflowHarness runs the worker's steps against real files for the record
-// and the program, and stand-ins for the node check and the space check.
+// and the program, and stand-ins for host service and storage boundaries.
 type workflowHarness struct {
-	t         *testing.T
-	root      string
-	binary    string
-	events    []string
-	interrupt string
-	after     bool
-	failure   string
+	t             *testing.T
+	root          string
+	binary        string
+	events        []string
+	running       map[protocol.Component]bool
+	interrupt     string
+	after         bool
+	failure       string
+	failWith      error
+	absentReason  error
+	quarantineErr error
 	// crash, when set, is asked after each durable save whether power is lost.
 	crash func(*job) bool
 	// seen, when set, is told each event before it happens.
@@ -69,6 +96,16 @@ func (h *workflowHarness) installed() string {
 	return string(data)
 }
 
+func (h *workflowHarness) checkRunning(c protocol.Component) error {
+	if !h.running[c] {
+		if h.absentReason != nil {
+			return fmt.Errorf("%s %w", c, h.absentReason)
+		}
+		return errors.New("process absent")
+	}
+	return nil
+}
+
 func (h *workflowHarness) effect(name string, fn func() error) error {
 	if h.seen != nil {
 		h.seen(name)
@@ -78,6 +115,9 @@ func (h *workflowHarness) effect(name string, fn func() error) error {
 		panic("power loss")
 	}
 	if h.failure == name {
+		if h.failWith != nil {
+			return h.failWith
+		}
 		return errors.New("injected failure")
 	}
 	if fn != nil {
@@ -93,18 +133,51 @@ func (h *workflowHarness) effect(name string, fn func() error) error {
 
 func (h *workflowHarness) ops() workflowOps {
 	return workflowOps{
-		save:     h.checkpoint,
-		check:    func(*job) error { return h.effect("check", nil) },
+		save: h.checkpoint,
+		check: func(j *job) error {
+			return h.effect("check", func() error {
+				return observeServices(j, h.checkRunning)
+			})
+		},
+		stage:    func(*job) error { return h.effect("stage", nil) },
 		capacity: func(*job) error { return h.effect("capacity", nil) },
+		discard:  func(*job) error { return h.effect("discard", nil) },
+		guard:    func([]protocol.Component) error { return h.effect("guard", nil) },
+		stop: func(c protocol.Component) error {
+			return h.effect("stop:"+string(c), func() error { h.running[c] = false; return nil })
+		},
+		install: func(*job) error { return h.effect("install", nil) },
+		start: func(c protocol.Component) error {
+			j := h.reload()
+			if !j.Started[c] || !j.MayHaveRun[c] {
+				h.t.Fatal("started a component before saving the database boundary")
+			}
+			return h.effect("start:"+string(c), func() error { h.running[c] = true; return nil })
+		},
+		running: h.checkRunning,
+		health:  func(_ *job, c protocol.Component) error { return h.effect("health:"+string(c), nil) },
 		commit: func(j *job) error {
-			return h.effect("commit", func() error { return commitJob(h.root, h.binary, j) })
+			return h.effect("commit", func() error {
+				return commitJob(h.root, h.binary, j, h.checkRunning, func([]protocol.Component) error { return nil })
+			})
+		},
+		quarantine: func(components []protocol.Component) error {
+			return h.effect("quarantine", func() error {
+				for _, c := range components {
+					h.running[c] = false
+				}
+				return h.quarantineErr
+			})
 		},
 	}
 }
 
 func newHarness(t *testing.T, j *job) *workflowHarness {
 	root, binary := workerFiles(t, j)
-	h := &workflowHarness{t: t, root: root, binary: binary}
+	h := &workflowHarness{t: t, root: root, binary: binary, running: map[protocol.Component]bool{}}
+	for _, c := range j.Affected {
+		h.running[c] = true
+	}
 	if err := h.checkpoint(j); err != nil {
 		t.Fatal(err)
 	}
@@ -128,9 +201,15 @@ var everyStep = []string{"check", "capacity", "commit"}
 // event.
 func stepOwner(event string) string {
 	return map[string]string{
-		"check":    "Check the node",
-		"capacity": "Check free space",
-		"commit":   "Finish VPN update",
+		"check":         "Check the node",
+		"stage":         "Download and verify release files",
+		"capacity":      "Check free space",
+		"guard":         "Prepare services",
+		"stop:monero":   "Stop monero",
+		"install":       "Install new files",
+		"start:monero":  "Start and check monero",
+		"health:monero": "Start and check monero",
+		"commit":        "Finish VPN update",
 	}[event]
 }
 
@@ -148,8 +227,10 @@ func savedStep(t *testing.T, h *workflowHarness) string {
 // the one doing the work.
 func watchSteps(t *testing.T, h *workflowHarness) {
 	h.seen = func(event string) {
-		if got, want := savedStep(t, h), stepOwner(event); got != want {
-			t.Fatalf("during %s the record names step %q, want %q", event, got, want)
+		if want := stepOwner(event); want != "" {
+			if got := savedStep(t, h); got != want {
+				t.Fatalf("during %s the record names step %q, want %q", event, got, want)
+			}
 		}
 	}
 }
@@ -426,8 +507,8 @@ func TestEachStepKeepsWhenItBeganAndEnded(t *testing.T) {
 	}
 }
 
-// A Retry does every step again, so each begins again. However long the
-// owner waited before Retry, no step's time counts that wait.
+// A Retry does every step again on the 3-step path, so each begins again.
+// However long the owner waited before Retry, no step's time counts that wait.
 func TestRetryDoesNotCountTheWaitBeforeIt(t *testing.T) {
 	wait := fakeClock(t)
 	j := workflowFixture()
@@ -457,5 +538,302 @@ func TestRetryDoesNotCountTheWaitBeforeIt(t *testing.T) {
 		if took := done.StepEnds[i].Sub(done.StepStarts[i]); took > time.Minute {
 			t.Fatalf("%q took %s, which counts the wait before Retry", step, took)
 		}
+	}
+}
+
+func TestMoneroWorkflowStagesBeforeDowntimeAndCommitsVPNLast(t *testing.T) {
+	j := moneroWorkflowFixture()
+	h := newHarness(t, j)
+	watchSteps(t, h)
+	if err := runJob(j, h.ops()); err != nil {
+		t.Fatal(err)
+	}
+	before := func(a, b string) {
+		t.Helper()
+		i, k := slices.Index(h.events, a), slices.Index(h.events, b)
+		if i < 0 || k < 0 || i >= k {
+			t.Fatalf("%s must precede %s: %v", a, b, h.events)
+		}
+	}
+	before("check", "stage")
+	before("stage", "capacity")
+	before("capacity", "guard")
+	before("guard", "stop:monero")
+	before("stop:monero", "install")
+	before("install", "start:monero")
+	before("start:monero", "health:monero")
+	before("health:monero", "commit")
+	before("commit", "discard")
+	if h.reload().Phase != "complete" || h.installed() != "new VPN" {
+		t.Fatal("Monero update completion was not durable")
+	}
+	h.events = nil
+	if err := runJob(h.reload(), h.ops()); err != nil || len(h.events) != 0 {
+		t.Fatal("completed Monero job repeated host changes on relaunch", err, h.events)
+	}
+}
+
+func TestMoneroWorkflowInterruptionRequiresRetryAfterUncertainStart(t *testing.T) {
+	boundaries := []struct {
+		name         string
+		mayHaveRun   bool
+		changesState bool
+	}{
+		{"stage", false, false},
+		{"guard", false, false},
+		{"stop:monero", false, true},
+		{"install", false, false},
+		{"start:monero", true, true},
+		{"health:monero", true, false},
+		{"commit", true, true},
+	}
+	for _, boundary := range boundaries {
+		for _, after := range []bool{false, true} {
+			if after && !boundary.changesState {
+				continue
+			}
+			for _, reboot := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/after=%v/reboot=%v", boundary.name, after, reboot), func(t *testing.T) {
+					j := moneroWorkflowFixture()
+					h := newHarness(t, j)
+					h.interrupt, h.after = boundary.name, after
+					runInterrupted(t, j, h.ops())
+					j = h.reload()
+					history := maps.Clone(j.MayHaveRun)
+					h.interrupt = ""
+					h.events = nil
+					if reboot {
+						h.running = map[protocol.Component]bool{}
+					}
+					beforeBinary := h.installed()
+					err := runJob(j, h.ops())
+					wantRetry := (reboot && boundary.mayHaveRun) || (!after && boundary.name == "start:monero")
+					if wantRetry {
+						if err == nil || h.reload().Phase != "failed" {
+							t.Fatal("uncertain start did not require explicit retry", err)
+						}
+						if !slices.Contains(h.events, "quarantine") || slices.ContainsFunc(h.events, func(event string) bool {
+							return event != "quarantine" && event != "health:monero" && !(event == "commit" && boundary.name == "commit")
+						}) {
+							t.Fatal("uncertain start caused further host changes", h.events)
+						}
+						if h.installed() != beforeBinary {
+							t.Fatal("uncertain start replaced VPN")
+						}
+					} else if err != nil || h.reload().Phase != "complete" {
+						t.Fatal("safe continuation failed", err, j.Phase)
+					}
+					for c, v := range history {
+						if v && !h.reload().MayHaveRun[c] {
+							t.Fatal("forgot possible database migration")
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestMoneroRejectedArtifactLeavesServiceAloneAndFailureQuarantines(t *testing.T) {
+	failures := []string{"stage", "guard", "stop:monero", "install", "start:monero", "health:monero"}
+	// The last entry repeats the download failure for a repair job, which
+	// starts with host changes already begun.
+	for i, failure := range append(failures, "stage") {
+		j := moneroWorkflowFixture()
+		if i == len(failures) {
+			j.Previous, j.HostChanges = strings.Repeat("b", 64), true
+		}
+		h := newHarness(t, j)
+		h.failure = failure
+		if runJob(j, h.ops()) == nil {
+			t.Fatal(failure, "reported success")
+		}
+		if saved := h.reload(); saved.Phase != "failed" || !strings.Contains(saved.Error, "injected failure") {
+			t.Fatal(failure, "lost its failure record", saved)
+		}
+		if h.installed() != "old VPN" || slices.Contains(h.events, "commit") {
+			t.Fatal("installed VPN before healthy Monero")
+		}
+		if failure == "stage" && !h.running[protocol.Monero] {
+			t.Fatal("staging failure stopped Monero")
+		}
+		if failure != "stage" && h.running[protocol.Monero] {
+			t.Fatal(failure, "left unverified Monero running instead of quarantining")
+		}
+		h.events = nil
+		if err := runJob(h.reload(), h.ops()); err != nil || len(h.events) != 0 {
+			t.Fatal("known failure automatically retried on boot")
+		}
+	}
+}
+
+func TestMoneroFailedBoundarySavePreventsStart(t *testing.T) {
+	j := moneroWorkflowFixture()
+	h := newHarness(t, j)
+	ops := h.ops()
+	ops.save = func(j *job) error {
+		if j.Started[protocol.Monero] {
+			return errors.New("disk full")
+		}
+		return h.checkpoint(j)
+	}
+	if runJob(j, ops) == nil {
+		t.Fatal("ignored failed journal write")
+	}
+	if slices.Contains(h.events, "start:monero") {
+		t.Fatal("started Monero with no durable migration boundary")
+	}
+}
+
+func TestMoneroCancellationStopsWhereHostChangesBegin(t *testing.T) {
+	for _, tc := range []struct {
+		failure     string
+		cancellable bool
+	}{
+		{"stage", true}, {"guard", false}, {"stop:monero", false}, {"start:monero", false},
+	} {
+		t.Run(tc.failure, func(t *testing.T) {
+			j := moneroWorkflowFixture()
+			h := newHarness(t, j)
+			h.failure = tc.failure
+			if runJob(j, h.ops()) == nil {
+				t.Fatal("fixture did not fail")
+			}
+			if !tc.cancellable {
+				if err := retryUpdate(h.root, j.Review.Digest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := cancelUpdate(h.root, j.Review.Digest)
+			if (err == nil) != tc.cancellable {
+				t.Fatal("wrong cancellation boundary:", err)
+			}
+			if h.reload().active() == tc.cancellable {
+				t.Fatal("maintenance restriction does not match the cancellation")
+			}
+		})
+	}
+}
+
+func TestMoneroSpaceRefusalLeavesServiceAsFound(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		reach       func(*testing.T, *workflowHarness, *job)
+		discards    bool
+		running     bool
+		cancellable bool
+	}{
+		{"first run", func(*testing.T, *workflowHarness, *job) {}, true, true, true},
+		{"resumed after download, before host changes", func(t *testing.T, h *workflowHarness, j *job) {
+			h.crash = func(j *job) bool { return j.Completed["staged"] && !j.HostChanges }
+			runInterrupted(t, j, h.ops())
+			h.crash = nil
+		}, true, true, true},
+		{"repair before its download finishes", func(t *testing.T, h *workflowHarness, j *job) {
+			j.Previous, j.HostChanges = strings.Repeat("b", 64), true
+			if err := h.checkpoint(j); err != nil {
+				t.Fatal(err)
+			}
+		}, true, true, false},
+		{"resumed at the service guard", func(t *testing.T, h *workflowHarness, j *job) {
+			h.interrupt = "guard"
+			runInterrupted(t, j, h.ops())
+			h.interrupt = ""
+		}, false, true, false},
+		{"retry after quarantine", func(t *testing.T, h *workflowHarness, j *job) {
+			h.failure = "start:monero"
+			if runJob(j, h.ops()) == nil {
+				t.Fatal("fixture did not fail")
+			}
+			if err := retryUpdate(h.root, j.Review.Digest); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := moneroWorkflowFixture()
+			h := newHarness(t, j)
+			tc.reach(t, h, j)
+			j = h.reload()
+			history := maps.Clone(j.MayHaveRun)
+			h.events, h.failure = nil, "capacity"
+			if runJob(j, h.ops()) == nil {
+				t.Fatal("ignored insufficient space")
+			}
+			if slices.ContainsFunc(h.events, func(e string) bool { return e != "check" && e != "stage" && e != "capacity" && e != "discard" }) {
+				t.Fatalf("space refusal touched services: %v", h.events)
+			}
+			if slices.Contains(h.events, "discard") != tc.discards {
+				t.Fatalf("wrong download retention: %v", h.events)
+			}
+			saved := h.reload()
+			if saved.Phase != "failed" || !strings.Contains(saved.Error, "injected failure") || !maps.Equal(saved.MayHaveRun, history) {
+				t.Fatal("lost the refusal or migration history", saved)
+			}
+			if h.running[protocol.Monero] != tc.running {
+				t.Fatal("space refusal changed service state", h.running)
+			}
+			if saved.Completed["staged"] == tc.discards {
+				t.Fatal("download record disagrees with the files on disk")
+			}
+			if (cancelUpdate(h.root, j.Review.Digest) == nil) != tc.cancellable {
+				t.Fatal("wrong cancellation boundary")
+			}
+		})
+	}
+}
+
+func TestMoneroPreCheckSavesKnownFailureCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason error
+		code   protocol.FailureCode
+		next   protocol.Next
+	}{
+		{"stopped monerod", host.ErrUpdateServiceNotActive, protocol.FailureServiceNotRunning, protocol.NextCancel},
+		{"changed monerod executable", host.ErrUpdateServiceChanged, protocol.FailureServiceChanged, protocol.NextCancel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := moneroWorkflowFixture()
+			h := newHarness(t, j)
+			h.running[protocol.Monero] = false
+			h.absentReason = tc.reason
+			if runJob(j, h.ops()) == nil {
+				t.Fatal("accepted unhealthy monerod before host changes")
+			}
+			saved := h.reload()
+			if saved.HostChanges || saved.Failure == nil || saved.Failure.Code != tc.code || saved.Failure.Service != protocol.Monero || saved.Next != tc.next {
+				t.Fatalf("saved failure = %+v, next = %q, hostChanges = %v", saved.Failure, saved.Next, saved.HostChanges)
+			}
+			if slices.Contains(h.events, "stage") || slices.Contains(h.events, "guard") {
+				t.Fatalf("pre-check refusal continued into %v", h.events)
+			}
+			if err := cancelUpdate(h.root, j.Review.Digest); err != nil {
+				t.Fatalf("pre-check refusal could not be canceled: %v", err)
+			}
+		})
+	}
+}
+
+func TestMoneroStopFailedSavesKnownFailureCode(t *testing.T) {
+	j := moneroWorkflowFixture()
+	h := newHarness(t, j)
+	h.failure = "stop:monero"
+	h.failWith = fmt.Errorf("monero %w", host.ErrUpdateServiceStop)
+	if runJob(j, h.ops()) == nil {
+		t.Fatal("accepted dirty stop")
+	}
+	saved := h.reload()
+	if saved.Failure == nil || saved.Failure.Code != protocol.FailureStopFailed || saved.Failure.Service != protocol.Monero {
+		t.Fatalf("saved failure = %+v", saved.Failure)
+	}
+}
+
+func TestMoneroFailedCleanupDoesNotUndoCompletion(t *testing.T) {
+	j := moneroWorkflowFixture()
+	h := newHarness(t, j)
+	h.failure = "discard"
+	if err := runJob(j, h.ops()); err != nil || h.reload().Phase != "complete" {
+		t.Fatal("leftover downloads failed a completed update", err)
 	}
 }

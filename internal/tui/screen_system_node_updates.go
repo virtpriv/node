@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/virtpriv/node/internal/app"
+	"github.com/virtpriv/node/internal/component"
 	"github.com/virtpriv/node/internal/paths"
 	"github.com/virtpriv/node/internal/release"
 	"github.com/virtpriv/node/internal/theme"
@@ -98,6 +99,23 @@ func (s *NodeUpdateScreen) prepared(answer protocol.Review) {
 	s.notice = ""
 	s.review = &answer
 	s.ctx.markShown("review:" + answer.Token)
+}
+
+// restartLine names the services this release's rule says the update
+// restarts. A later release's update program may restart more, never fewer,
+// so with none named the screen says nothing about restarts.
+func restartLine(affected []protocol.Component) string {
+	names := make([]string, 0, len(affected))
+	for _, c := range affected {
+		names = append(names, component.Name(c))
+	}
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0] + " restarts during the update."
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " restart during the update."
 }
 
 // preparingLine is the busy line while the node prepares the review of
@@ -589,6 +607,11 @@ func (s *NodeUpdateScreen) View(w, h int) string {
 			p.fitText(theme.Warning, "Release candidate, for testing only.", 0)
 		}
 		p.field("VPN: ", r.Source.VPN+" → "+m.Version)
+		for _, c := range protocol.Components {
+			if from := r.Source.Get(c); from != "" {
+				p.field(component.Name(c)+": ", from+" → "+m.Artifact(c).Version)
+			}
+		}
 		p.blank()
 		// The summary is what the operator approves, so it is never shortened.
 		p.fitText(plain, m.Summary, 0)
@@ -599,9 +622,21 @@ func (s *NodeUpdateScreen) View(w, h int) string {
 			p.blank()
 			p.fitText(theme.Warning, "Key server not reached. A new key revocation would be missed.", 0)
 		}
+		affected := m.Affected(r.Source)
+		if restarts := restartLine(affected); restarts != "" {
+			p.blank()
+			p.line(" " + restarts)
+		}
 		p.blank()
-		if r.FromFolder {
+		switch {
+		case r.FromFolder && len(affected) > 0:
+			p.fitText(plain, "This release comes from your releases folder. Other downloads go through Tor.", 0)
+			p.blank()
+		case r.FromFolder:
 			p.fitText(plain, "This release comes from your releases folder.", 0)
+			p.blank()
+		case len(affected) > 0:
+			p.line(" Downloads go through Tor.")
 			p.blank()
 		}
 		p.line(" The node's data is kept.")

@@ -23,6 +23,8 @@ func TestDurableRecordKeepsThatChangesBegan(t *testing.T) {
 	j := workflowFixture()
 	j.Review.Manifest.Version = "0.7.1-rc.1"
 	j.Phase, j.HostChanges = "committing", true
+	j.Started[protocol.Monero] = true
+	j.MayHaveRun[protocol.Monero] = true
 	if err := saveJob(root, j); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +32,7 @@ func TestDurableRecordKeepsThatChangesBegan(t *testing.T) {
 	if err != nil {
 		t.Fatal("read saved update record:", err)
 	}
-	if loaded == nil || loaded.Review.Manifest.Version != "0.7.1-rc.1" || !loaded.HostChanges || loaded.Phase != "committing" {
+	if loaded == nil || loaded.Review.Manifest.Version != "0.7.1-rc.1" || !loaded.HostChanges || loaded.Phase != "committing" || !loaded.Started[protocol.Monero] || !loaded.MayHaveRun[protocol.Monero] {
 		t.Fatal("lost that changes began")
 	}
 	// Change only the schema so another missing field cannot mask the refusal.
@@ -315,5 +317,61 @@ func TestStatusPassesALongStepList(t *testing.T) {
 	}
 	if s := r.status(); len(s.Steps) != 20 || s.StepNumber != 15 {
 		t.Fatalf("status passed %d steps at step %d, want 20 at 15", len(s.Steps), s.StepNumber)
+	}
+}
+
+func sameFailure(a, b *protocol.Failure) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// The installed side passes a saved failure code to the screen only with the
+// error it explains, and only in a shape it can read. A later worker may add
+// codes and services, which pass so the screen can fall back to its general
+// advice. Any other shape is left out and status stays readable.
+func TestStatusPassesOnlyAReadableFailure(t *testing.T) {
+	notRunning := map[string]any{"code": "service_not_running", "service": "monero"}
+	for _, tc := range []struct {
+		name    string
+		failure any
+		err     string
+		want    *protocol.Failure
+	}{
+		{"known code", notRunning, "monero is not active", &protocol.Failure{Code: protocol.FailureServiceNotRunning, Service: protocol.Monero}},
+		{"code without the error it explains", notRunning, "", nil},
+		{"later code and service", map[string]any{"code": "snapshot_failed", "service": "tor", "detail": 1}, "x", &protocol.Failure{Code: "snapshot_failed", Service: "tor"}},
+		{"code without a service", map[string]any{"code": "start_interrupted"}, "x", &protocol.Failure{Code: protocol.FailureStartInterrupted}},
+		{"another shape", "stop_failed", "x", nil},
+		{"a list", []any{notRunning}, "x", nil},
+		{"empty code", map[string]any{"code": ""}, "x", nil},
+		{"capital letters", map[string]any{"code": "Stop_Failed"}, "x", nil},
+		{"code too long", map[string]any{"code": strings.Repeat("a", 33)}, "x", nil},
+		{"service with a space", map[string]any{"code": "stop_failed", "service": "monero service"}, "x", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := workflowFixture()
+			j.Phase, j.Error = "failed", tc.err
+			if err := saveJob(root, j); err != nil {
+				t.Fatal(err)
+			}
+			rewriteRecord(t, root, func(m map[string]any) { m["failure"] = tc.failure })
+			r, err := loadRecord(root)
+			if err != nil || r == nil {
+				t.Fatal("record with a failure code unreadable:", err)
+			}
+			s := r.status()
+			if !sameFailure(s.Failure, tc.want) {
+				t.Fatalf("status failure %+v, want %+v", s.Failure, tc.want)
+			}
+			if s.Error != tc.err || s.Phase != "failed" {
+				t.Fatal("the failure code changed the rest of the status", s)
+			}
+		})
 	}
 }
