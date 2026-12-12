@@ -54,8 +54,15 @@ go build ./...
 git diff --check
 ```
 
-The signature tests need the `gpg` program (GnuPG) installed. They fail,
-and do not skip, when it is missing.
+The signature tests need the `gpg` program (GnuPG) installed, and the
+`.tar.bz2` archive tests need the `bzip2` program to generate test
+fixtures (production code uses Go's standard library). Both fail, and do
+not skip, when missing.
+
+On systems whose default shell umask is group-writable (such as `0002` on
+Ubuntu and Linux Mint), run `umask 022` before running tests. Update and
+job storage checks intentionally refuse group-writable directories,
+including temporary test folders created under `0002`.
 
 Some tests exercise real Linux ownership and filesystem behavior and
 need root. Most of their names begin with `TestRoot`. Outside Linux or
