@@ -125,6 +125,14 @@ func (p *paneBuilder) valueWrap(
 	return p.wrappedLines(text, theme.Value)
 }
 
+// dimWrap renders prose at theme.Dim style, breaking
+// at word boundaries to fit the pane width.
+func (p *paneBuilder) dimWrap(
+	text string,
+) *paneBuilder {
+	return p.wrappedLines(text, theme.Dim)
+}
+
 // warnWrapWords wraps prose at theme.Warning style,
 // breaking at word boundaries. Use for warning blocks
 // that span multiple lines. (warnWrap above is

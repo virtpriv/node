@@ -146,9 +146,9 @@ func (s *MoneroWalletScreen) View(w, h int) string {
 		p.field("Password: ", "••••••••")
 	}
 	p.blank()
-	p.dim("In your wallet (Cake, Feather, Monero GUI), enable Tor routing,")
-	p.dim("enter the onion host, port, username and password above, and leave")
-	p.dim("TLS/SSL disabled (Tor encrypts the connection end-to-end).")
+	p.dimWrap("In your wallet (Cake, Feather, Monero GUI), enable Tor routing, " +
+		"enter the onion host, port, username and password above, and leave " +
+		"TLS/SSL disabled (Tor encrypts the connection end-to-end).")
 
 	buttons := s.buttons()
 	idx := min(s.btnIdx, max(len(buttons)-1, 0))

@@ -129,7 +129,7 @@ func (s *MoneroDetailScreen) View(w, h int) string {
 	}
 
 	p.blank()
-	p.dim("Manage the monerod service (start, stop, restart, logs) on System.")
+	p.dimWrap("Manage the monerod service (start, stop, restart, logs) on System.")
 	return p.render()
 }
 
