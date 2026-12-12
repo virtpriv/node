@@ -42,6 +42,7 @@ type Info struct {
 	OutgoingPeers uint64 `json:"outgoing_connections_count"`
 	IncomingPeers uint64 `json:"incoming_connections_count"`
 	TxPoolSize    uint64 `json:"tx_pool_size"`
+	Mainnet       bool   `json:"mainnet"`
 	NetType       string `json:"nettype"`
 	Version       string `json:"version"`
 	Restricted    bool   `json:"restricted"`

@@ -96,6 +96,15 @@ func RunOutputWithTimeout(timeout time.Duration, name string, args ...string) (s
 	return strings.TrimSpace(string(output)), nil
 }
 
+// RunRootOutputWithTimeout requires root and uses RunOutputWithTimeout's
+// output and timeout behavior, including its bounded wait for output.
+func RunRootOutputWithTimeout(timeout time.Duration, name string, args ...string) (string, error) {
+	if err := requireRoot(name); err != nil {
+		return "", err
+	}
+	return RunOutputWithTimeout(timeout, name, args...)
+}
+
 // RunSilent executes a command and discards all output.
 func RunSilent(name string, args ...string) error {
 	cmd := exec.Command(name, args...)

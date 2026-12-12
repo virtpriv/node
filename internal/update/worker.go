@@ -107,7 +107,7 @@ func commitJob(root, binary string, j *job) error {
 func recordWorkerFailure(j *job, cause error) error {
 	j.Phase = "failed"
 	j.Error = cause.Error()
-	j.Next, j.Advice = protocol.Advise(!j.HostChanges)
+	j.Next, j.Advice = protocol.Advise(nil, !j.HostChanges)
 	// These checks run before this worker writes its list of steps, so the
 	// list from an earlier run would mark the wrong step. Without a list the
 	// screen shows the error under the saved step text.

@@ -504,7 +504,7 @@ func advice(st protocol.Status) (protocol.Next, string) {
 		st.Next == protocol.NextCancel && st.Cancellable:
 		return st.Next, st.Advice
 	}
-	return protocol.Advise(st.Cancellable)
+	return protocol.Advise(st.Failure, st.Cancellable)
 }
 
 // expectedStop reports a stop the worker says the update meets in normal use

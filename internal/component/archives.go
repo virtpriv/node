@@ -80,7 +80,7 @@ func UsedArchive(name string) (Component, bool) {
 		return "", false
 	}
 	pinned, _ := Pinned(c)
-	return c, compareVersions(version, pinned) <= 0
+	return c, Compare(version, pinned) <= 0
 }
 
 // Pinned is the version and archive SHA-256 this release pins for c.
@@ -92,9 +92,9 @@ func Pinned(c Component) (version, sha256 string) {
 	return "", ""
 }
 
-// compareVersions compares two dot-separated numeric versions (such as
-// Monero's four-part 0.18.5.5). Both inputs must be validated first.
-func compareVersions(a, b string) int {
+// Compare compares two dot-separated numeric versions (such as Monero's
+// four-part 0.18.5.5). Both inputs must be validated first.
+func Compare(a, b string) int {
 	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < len(pa) && i < len(pb); i++ {
 		na, _ := strconv.Atoi(pa[i])
