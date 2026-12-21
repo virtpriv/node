@@ -51,18 +51,16 @@ const (
 	checkNameDpkg      = "package system is healthy (dpkg --audit)"
 	checkNameUfw       = "ufw is installable"
 	checkNameMemory    = "memory is at least 3.4 GB"
-	checkNameDisk      = "disk is at least 80 GB"
 )
 
 // detectHardware is a variable so tests can stand in for the machine.
 var detectHardware = DetectHardware
 
-// machineResults measures the machine and checks it. The measured values go
+// machineResults measures the machine and checks it. The measured value goes
 // to the install log.
 func machineResults() []PreflightResult {
 	hw := detectHardware()
-	logger.Install("Preflight measured memory %s, disk %s",
-		measured(hw.MemoryBytes), measured(hw.DiskBytes))
+	logger.Install("Preflight measured memory %s", measured(hw.MemoryBytes))
 	return machineChecks(hw)
 }
 
@@ -70,16 +68,12 @@ func machineResults() []PreflightResult {
 // installer accepts. The comparison is in bytes. A value that was not
 // measured passes.
 func machineChecks(hw Hardware) []PreflightResult {
-	var memory, disk error
+	var memory error
 	if hw.MemoryBytes > 0 && hw.MemoryBytes < minMemoryBytes {
 		memory = fmt.Errorf("found %s, choose a machine with 4 GB or more",
 			bytesize.Format(hw.MemoryBytes))
 	}
-	if hw.DiskBytes > 0 && hw.DiskBytes < minDiskBytes {
-		disk = fmt.Errorf("found %s where /var/lib is, choose a machine with 90 GB or more",
-			bytesize.Format(hw.DiskBytes))
-	}
-	return []PreflightResult{{checkNameMemory, memory}, {checkNameDisk, disk}}
+	return []PreflightResult{{checkNameMemory, memory}}
 }
 
 // measured shows a measured size for the install log.

@@ -2,16 +2,15 @@
 
 package installer
 
-// The installer measures the machine it runs on, memory from
-// /proc/meminfo and the size of the filesystem that holds /var/lib.
-// Preflight refuses a machine below the limits set here.
+// The installer measures the machine it runs on, reading memory from
+// /proc/meminfo. Preflight refuses a machine below the limit set here.
+// Storage requirements are enforced by optional add-ons that need them.
 
 import (
 	"math"
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/virtpriv/node/internal/bytesize"
 )
@@ -19,15 +18,13 @@ import (
 // Hardware is the measured machine, in bytes. A zero field was not measured.
 type Hardware struct {
 	MemoryBytes uint64 // MemTotal
-	DiskBytes   uint64 // filesystem holding /var/lib
 }
 
 // The smallest machine the installer accepts. The README asks for 4 GB of
-// memory and 90 GB of disk. The limits are lower so that a machine sold at
-// those sizes passes whether the provider counts in GB or GiB.
+// memory. The limit is lower so that a machine sold at that size passes
+// whether the provider counts in GB or GiB.
 const (
 	minMemoryBytes = 3_400 * bytesize.MB
-	minDiskBytes   = 80 * bytesize.GB
 )
 
 // DetectHardware measures the machine. A measurement that fails leaves its
@@ -39,14 +36,6 @@ func DetectHardware() Hardware {
 		hw.MemoryBytes = parseMemTotal(string(data))
 	}
 
-	// /var/lib exists on any Debian system.
-	for _, p := range []string{"/var/lib", "/"} {
-		var st syscall.Statfs_t
-		if err := syscall.Statfs(p, &st); err == nil {
-			hw.DiskBytes = uint64(st.Blocks) * uint64(st.Bsize)
-			break
-		}
-	}
 	return hw
 }
 

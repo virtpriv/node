@@ -57,16 +57,17 @@ Node's services start by themselves after every restart.
 
 ## Requirements
 
-Both need a fresh Debian 13 amd64 machine with 2 CPUs, 4 GB of RAM or more and
-90 GB of SSD storage or more. The installer refuses a machine with less than
-3.4 GB of memory or 80 GB of disk. Its software must come only from Debian.
-The installer checks all of this before it changes anything but its own log,
-`/var/log/vpn.log`, and a lock file under `/run` that a restart clears. At
-home, use a machine dedicated to the Node. See [Release
+Both need a fresh Debian 13 amd64 machine with 2 CPUs and 4 GB of RAM or more.
+The installer refuses a machine with less than 3.4 GB of memory. Storage
+requirements are checked by optional add-ons that need them (for example, the
+[Monero add-on](monero.md) requires 150 GiB free on `/var/lib`). Its software
+must come only from Debian. The installer checks all of this before it changes
+anything but its own log, `/var/log/vpn.log`, and a lock file under `/run` that
+a restart clears. At home, use a machine dedicated to the Node. See [Release
 Verification](verifying.md) to install.
 
-These sizes are the ones the Bitcoin and Lightning node needed. What the
-base needs has not been measured yet.
+The CPU and memory sizes are the ones the Bitcoin and Lightning node needed.
+What the base needs has not been measured yet.
 
 When the kernel supports it, the installer also adds compressed swap in
 memory (zram, from Debian's systemd-zram-generator package). When memory
