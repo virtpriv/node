@@ -14,17 +14,16 @@
 //     PROGRESS=100 says Tor can route.
 //
 //  2. A best-effort outside check: check.torproject.org/api/ip fetched
-//     through torsocks.
+//     through Tor's SOCKS5 proxy (127.0.0.1:9050) using curl.
 //       IsTor:true   routing confirmed end to end, continue.
 //       IsTor:false  the site did not see the request arrive through Tor.
-//                    Either torsocks is present but not intercepting (a
-//                    broken preload library, for example), or the site
-//                    does not know the relay the request left through. The
-//                    step fails. This is the only check that sees a torsocks
-//                    that fails open.
+//                    Either 127.0.0.1:9050 is not routing through Tor, or
+//                    the site does not know the relay the request left
+//                    through. The step fails.
 //       unreachable  warn and continue. Tor reported itself ready, and
-//                    torsocks refuses to connect when it cannot reach
-//                    Tor. The install never depends on the outside site.
+//                    curl --socks5-hostname refuses to connect without the
+//                    Tor proxy. The install never depends on the outside
+//                    site.
 
 package installer
 
@@ -66,9 +65,9 @@ const (
 // verifyTorRouting is the "Verifying the Tor connection" install step. A
 // pause asked through ctx ends its waits.
 func verifyTorRouting(ctx context.Context, say func(string)) error {
-	if _, err := exec.LookPath("torsocks"); err != nil {
+	if _, err := exec.LookPath("curl"); err != nil {
 		return &failure.Failure{Cause: err,
-			Text: "torsocks was not found, so the test request cannot be sent through Tor."}
+			Text: "curl was not found, so the test request cannot be sent through Tor."}
 	}
 
 	if err := waitForTor(ctx, say); err != nil {
@@ -279,9 +278,7 @@ func torProbeVerdict(output string, err error) torProbeResult {
 // continues. A pause asked through ctx ends the wait between two tries.
 func runTorExitProbe(ctx context.Context) error {
 	for attempt := 0; attempt < torProbeAttempts; attempt++ {
-		output, err := system.RunOutputWithTimeout(15*time.Second,
-			"torsocks", "curl", "-s", "--max-time", "10",
-			torProbeURL)
+		output, err := system.FetchOverTor(10*time.Second, torProbeURL)
 		switch torProbeVerdict(output, err) {
 		case probeTor:
 			logger.Install(
@@ -290,7 +287,7 @@ func runTorExitProbe(ctx context.Context) error {
 		case probeNotTor:
 			return &failure.Failure{
 				Text: "check.torproject.org did not see the test request arrive through Tor. " +
-					"Either torsocks is not sending traffic through Tor, or the site does not know the relay the request left through. " +
+					"Either Tor's local proxy is not sending traffic through Tor, or the site does not know the relay the request left through. " +
 					"The install stops here so that nothing is downloaded outside Tor.",
 				Cause: errors.New("check.torproject.org answered: " + output)}
 		case probeUnreachable:
@@ -302,8 +299,8 @@ func runTorExitProbe(ctx context.Context) error {
 		}
 	}
 	logger.Install("WARNING: the outside Tor check could not be reached. " +
-		"Continuing, because Tor reported itself ready and torsocks " +
-		"refuses to connect without Tor. To check later: torsocks curl -s " +
-		torProbeURL)
+		"Continuing, because Tor reported itself ready and downloads " +
+		"refuse to connect without Tor. To check later: curl --socks5-hostname " +
+		system.TorSocksProxy + " -fsSL " + torProbeURL)
 	return nil
 }

@@ -77,7 +77,7 @@ For maintainers and contributors: [How vpn Works Inside](docs/developing.md),
 - The TUI runs unprivileged as the `vpn` owner. Its node operations that need root go through a helper with a fixed set of checked operations. General host maintenance requires sudo authentication. The helper cannot reset the owner password. Software running as `vpn` can still modify owner files, so this does not protect the owner from a compromised TUI.
 - Updates and downloads go through Tor (SOCKS5 port 9050). The exceptions are listed under Privacy & Network Traffic below
 - IPv6 turned off, and the firewall drops all IPv6, to prevent Tor bypass
-- Stream isolation: each release check uses a new Tor circuit. apt and vpn's downloads share a circuit
+- Stream isolation: each vpn download, release check and Tor exit check uses its own Tor circuit; apt uses its own Tor circuit
 - UFW firewall: SSH only, on the port(s) sshd listens on at install
 - Fail2ban: SSH brute-force protection on the same ports. A port you add to sshd later needs its own ufw rule and jail port
 - Root SSH disabled by the installer
@@ -99,7 +99,7 @@ through Tor. After that, the installer makes two types of network calls:
 
 **Phase 1 (clearnet, unavoidable):**
 - `apt-get update`: Debian package index refresh
-- one `apt-get satisfy`: Tor, torsocks, ufw and base tools,
+- one `apt-get satisfy`: Tor, ufw and base tools,
   from Debian package mirrors
 - NTP time sync enablement: ongoing clock sync queries to the
   Debian NTP pool (continues after install)

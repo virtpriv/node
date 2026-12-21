@@ -220,7 +220,7 @@ Debian's own that vpn writes the way Debian does.
 
 | What vpn asks | What Debian sets up |
 | --- | --- |
-| `apt-get` installs sudo, gnupg, tor, torsocks, apt-transport-tor, wget, curl, ufw, logrotate, ca-certificates, a system bus and a clock service where the machine has none, libnss-myhostname, unattended-upgrades, fail2ban, nftables and systemd-zram-generator | Each package's own files and settings. libnss-myhostname adds itself to /etc/nsswitch.conf, so the machine's name resolves with no line in /etc/hosts. unattended-upgrades keeps its /etc/apt/apt.conf.d/20auto-upgrades and 50unattended-upgrades |
+| `apt-get` installs sudo, gnupg, tor, apt-transport-tor, curl, ufw, logrotate, ca-certificates, a system bus and a clock service where the machine has none, libnss-myhostname, unattended-upgrades, fail2ban, nftables and systemd-zram-generator | Each package's own files and settings. libnss-myhostname adds itself to /etc/nsswitch.conf, so the machine's name resolves with no line in /etc/hosts. unattended-upgrades keeps its /etc/apt/apt.conf.d/20auto-upgrades and 50unattended-upgrades |
 | `adduser`, `chpasswd` and `usermod` | The `vpn` account, its group, its home /home/vpn, its password and its place in the systemd-journal group, plus the `monero` system account when the Monero add-on is enabled, in Debian's account files |
 | `ufw default`, `ufw allow` and `ufw enable` | ufw's rules and state under /etc/ufw, and the default policies in /etc/default/ufw |
 | `systemctl enable` for Tor, fail2ban, vpnd's socket, and (when enabled) `monerod.service` and `vpn-monero-onion.service`, and `timedatectl set-ntp` | systemd's links under /etc/systemd/system |

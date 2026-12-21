@@ -85,7 +85,7 @@ func InstallBasePackages(ctx context.Context, say func(string)) error {
 	if err := job.run(ctx, "Installing the packages",
 		sentence("Debian's package tool did not finish installing the packages.", func() error {
 			return aptGet(job, "satisfy",
-				"sudo", "gnupg", "tor", "torsocks", "apt-transport-tor", "wget", "curl", "ufw", "logrotate",
+				"sudo", "gnupg", "tor", "apt-transport-tor", "curl", "ufw", "logrotate",
 				"ca-certificates", "default-dbus-system-bus | dbus-system-bus", "systemd-timesyncd | time-daemon",
 				"libnss-myhostname")
 		})); err != nil {

@@ -4,6 +4,8 @@ package system
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -237,9 +239,74 @@ func writeFile(path string, content []byte, perm os.FileMode, uid, gid int) erro
 	return nil
 }
 
-// DownloadRequireTor fetches a URL and fails if torsocks is unavailable.
-// It makes up to three attempts, with two-second gaps. Tool-specific limits
-// apply within each attempt. The wget path has no overall deadline.
+// TorSocksProxy is Debian Tor's default local SOCKS5 address.
+const TorSocksProxy = "127.0.0.1:9050"
+
+var (
+	torSocksProxy      = TorSocksProxy
+	downloadRetryDelay = 2 * time.Second
+)
+
+// torCurlArgs builds curl arguments that route an HTTPS request strictly
+// through Tor's SOCKS5 proxy with remote DNS resolution.
+//
+//   - -q (must be first): ignore any user or root .curlrc.
+//   - --socks5-hostname 127.0.0.1:9050: send TCP and DNS through Tor.
+//   - --noproxy "": prevent NO_PROXY / no_proxy env vars from bypassing Tor.
+//   - --proto =https --proto-redir =https: forbid plaintext HTTP or other
+//     schemes, including after redirects.
+//   - -fsSL: fail on HTTP 4xx/5xx, stay silent except on errors, follow
+//     redirects.
+//   - --proxy-user <random>:x: unique SOCKS5 credential per call so Tor's
+//     default IsolateSOCKSAuth assigns a separate circuit.
+func torCurlArgs(extra ...string) ([]string, error) {
+	user, err := torIsolationUser()
+	if err != nil {
+		return nil, err
+	}
+	args := make([]string, 0, 12+len(extra))
+	args = append(args,
+		"-q",
+		"--socks5-hostname", torSocksProxy,
+		"--proxy-user", user+":x",
+		"--noproxy", "",
+		"--proto", "=https",
+		"--proto-redir", "=https",
+		"-fsSL",
+	)
+	args = append(args, extra...)
+	return args, nil
+}
+
+func torIsolationUser() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate Tor circuit isolation token: %w", err)
+	}
+	return "vpn-" + hex.EncodeToString(b[:]), nil
+}
+
+// FetchOverTor fetches an HTTPS URL through Tor's SOCKS5 proxy using curl and
+// returns its trimmed response body. Each call runs on a fresh Tor circuit.
+// timeout is curl's transfer limit (--max-time); the subprocess wait allows a
+// small grace margin beyond timeout so curl can exit cleanly.
+func FetchOverTor(timeout time.Duration, url string) (string, error) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		return "", fmt.Errorf("curl not available, cannot fetch over Tor")
+	}
+	secs := strconv.FormatFloat(max(timeout.Seconds(), 1), 'f', -1, 64)
+	args, err := torCurlArgs("--max-time", secs, "--", url)
+	if err != nil {
+		return "", err
+	}
+	return RunOutputWithTimeout(timeout+5*time.Second, "curl", args...)
+}
+
+// DownloadRequireTor fetches an HTTPS URL to dest through Tor's SOCKS5 proxy
+// using curl. It makes up to three attempts, with two-second gaps, each on a
+// separate Tor circuit. Each attempt has a 60-second connect timeout and an
+// 1800-second transfer limit. Partial files left by a failed attempt are
+// removed.
 func DownloadRequireTor(url, dest string) error {
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -248,37 +315,31 @@ func DownloadRequireTor(url, dest string) error {
 			return nil
 		}
 		if attempt < 2 {
-			time.Sleep(2 * time.Second)
+			time.Sleep(downloadRetryDelay)
 		}
 	}
 	return lastErr
 }
 
-// doDownload runs one fetch using wget when available, otherwise curl.
-// It always runs through torsocks and refuses to start without it.
-// Wget has 60-second DNS, connect and read-idle timeouts and three tries.
-// These do not bound the whole transfer. Curl has a 60-second connect timeout
-// and an 1800-second transfer limit. Nothing else bounds this synchronous
-// subprocess work.
+// doDownload runs one curl fetch through Tor's SOCKS5 proxy.
 func doDownload(url, dest string) error {
-	wrapper := torWrapper()
-	if wrapper == "" {
-		return fmt.Errorf("torsocks not available, cannot download over Tor")
+	if _, err := exec.LookPath("curl"); err != nil {
+		return fmt.Errorf("curl not available, cannot download over Tor")
 	}
-	if _, err := exec.LookPath("wget"); err == nil {
-		return Run(wrapper, "wget", "--timeout=60", "--tries=3",
-			"-q", "-O", dest, url)
+	args, err := torCurlArgs(
+		"--connect-timeout", "60",
+		"--max-time", "1800",
+		"-o", dest,
+		"--", url,
+	)
+	if err != nil {
+		return err
 	}
-	return Run(wrapper, "curl", "-sL", "--connect-timeout", "60",
-		"--max-time", "1800", "-o", dest, url)
-}
-
-// torWrapper returns "torsocks" if available, empty string otherwise.
-func torWrapper() string {
-	if _, err := exec.LookPath("torsocks"); err == nil {
-		return "torsocks"
+	if err := Run("curl", args...); err != nil {
+		_ = os.Remove(dest)
+		return err
 	}
-	return ""
+	return nil
 }
 
 // ReadFileRoot requires the process to be root and returns os.ReadFile's result,

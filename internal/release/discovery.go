@@ -31,20 +31,19 @@ const (
 // version does not establish update eligibility or that it is newer than this
 // binary.
 //
-// Each try runs on its own Tor circuit (torsocks -i), so a try that failed on
-// one exit, such as an exit past GitHub's hourly limit for its address, is not
-// repeated there. The tries stop at the first stable answer.
+// Each try runs on its own Tor circuit (via SOCKS5 auth isolation), so a try
+// that failed on one exit, such as an exit past GitHub's hourly limit for its
+// address, is not repeated there. The tries stop at the first stable answer.
 func CheckLatestVersion() string {
 	if cached := readVersionCache(); cached != "" {
 		return cached
 	}
 
-	if _, err := exec.LookPath("torsocks"); err != nil {
+	if _, err := exec.LookPath("curl"); err != nil {
 		return ""
 	}
 	for try := 1; try <= latestTries; try++ {
-		output, err := system.RunOutputWithTimeout(latestTryTimeout,
-			"torsocks", "-i", "curl", "-sfL", latestReleaseURL)
+		output, err := system.FetchOverTor(latestTryTimeout, latestReleaseURL)
 		if err != nil {
 			logger.TUI("release check try %d of %d failed: %v", try, latestTries, err)
 			continue
