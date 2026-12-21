@@ -54,7 +54,6 @@ type lifecycleFS struct {
 	bootstrap       string
 	ancestors       []lifecycleDir
 	unmarkedPaths   []string
-	conflictPaths   []string
 }
 
 type identityLookup struct {
@@ -75,10 +74,8 @@ func productionLifecycleFS() lifecycleFS {
 			{path: "/var", mode: 0o755},
 			{path: "/var/lib", mode: 0o755},
 		},
-		// What this installer creates, then what v0.6.x left on a machine
-		// under its earlier name, rlvpn. A machine that holds one of them
-		// without a valid install record is refused, never migrated. The
-		// v0.6.x entries go in a later release.
+		// What this installer creates. A machine that holds one of them
+		// without a valid install record is refused, never migrated.
 		//
 		// A path joins the list when the install creates it and it cannot
 		// exist on a fresh machine. So the vpn program and its log stay off
@@ -101,18 +98,6 @@ func productionLifecycleFS() lifecycleFS {
 			paths.Fail2banJail,
 			paths.VPNDSocketUnit,
 			paths.VPNDServiceUnit,
-			paths.OldSSHDDropIn,
-			"/etc/rlvpn",
-			"/usr/local/bin/rlvpn",
-			"/var/log/rlvpn.log",
-		},
-		// The v0.6.x traces again. Beside a valid install record they are a
-		// conflict.
-		conflictPaths: []string{
-			paths.OldSSHDDropIn,
-			"/etc/rlvpn",
-			"/usr/local/bin/rlvpn",
-			"/var/log/rlvpn.log",
 		},
 	}
 }
@@ -184,26 +169,6 @@ func classifyLifecycleState(
 				"lifecycle bootstrap staging residue %s exists without its bootstrap authority, refusing to modify the host",
 				stage)
 		}
-	}
-
-	conflicts, err := existingPaths(fs.conflictPaths)
-	if err != nil {
-		return lifecycleState{}, err
-	}
-	if present, err := identityPresent(lookup.user, "ripsline"); err != nil {
-		return lifecycleState{}, err
-	} else if present {
-		conflicts = append(conflicts, "user:ripsline")
-	}
-	if present, err := identityPresent(lookup.group, "ripsline"); err != nil {
-		return lifecycleState{}, err
-	} else if present {
-		conflicts = append(conflicts, "group:ripsline")
-	}
-	if len(conflicts) > 0 {
-		return lifecycleState{}, fmt.Errorf(
-			"conflicting prior-generation state found (%s), automatic migration is not supported, no installation changes were made",
-			strings.Join(conflicts, ", "))
 	}
 
 	ledgerData, err := readValidatedRootFile(fs.ledger, 0o600)
@@ -324,32 +289,23 @@ func classifyUnmarkedLifecycle(
 		return lifecycleState{Disposition: lifecyclePristine}, nil
 	}
 	return lifecycleState{}, fmt.Errorf(
-		"existing vpn or rlvpn files found (%s). vpn installs only on a fresh machine or continues its own interrupted install. Nothing was changed.",
+		"existing vpn files found (%s). vpn installs only on a fresh machine or continues its own interrupted install. Nothing was changed.",
 		strings.Join(found, ", "))
 }
 
-// existingLifecycleIdentities finds the accounts and groups of vpn and of
-// v0.6.x, which ran as ripsline. An account of other software is not vpn's
-// to judge.
+// existingLifecycleIdentities finds the vpn account and group. An account of
+// other software is not vpn's to judge.
 func existingLifecycleIdentities(lookup identityLookup) ([]string, error) {
 	var found []string
-	for _, name := range []string{paths.AdminUser, "ripsline"} {
-		present, err := identityPresent(lookup.user, name)
-		if err != nil {
-			return nil, err
-		}
-		if present {
-			found = append(found, "user:"+name)
-		}
+	if present, err := identityPresent(lookup.user, paths.AdminUser); err != nil {
+		return nil, err
+	} else if present {
+		found = append(found, "user:"+paths.AdminUser)
 	}
-	for _, name := range []string{paths.AdminUser, "ripsline"} {
-		present, err := identityPresent(lookup.group, name)
-		if err != nil {
-			return nil, err
-		}
-		if present {
-			found = append(found, "group:"+name)
-		}
+	if present, err := identityPresent(lookup.group, paths.AdminUser); err != nil {
+		return nil, err
+	} else if present {
+		found = append(found, "group:"+paths.AdminUser)
 	}
 	return found, nil
 }

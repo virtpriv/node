@@ -43,11 +43,6 @@ func newLifecycleFixture(t *testing.T) *lifecycleFixture {
 		unmarkedPaths: []string{
 			filepath.Join(root, "var-lib-vpn"),
 			filepath.Join(root, "etc-vpn"),
-			filepath.Join(root, "etc-rlvpn"),
-		},
-		conflictPaths: []string{
-			filepath.Join(root, "old-layout-version"),
-			filepath.Join(root, "etc-rlvpn"),
 		},
 	}
 	f.lookup = identityLookup{
@@ -267,14 +262,8 @@ func TestRootLifecycleUnmarkedEvidenceRefuses(t *testing.T) {
 		{"vpn user", func(_ *testing.T, f *lifecycleFixture) {
 			f.users["vpn"] = true
 		}},
-		{"rlvpn user", func(_ *testing.T, f *lifecycleFixture) {
-			f.users["ripsline"] = true
-		}},
 		{"vpn group", func(_ *testing.T, f *lifecycleFixture) {
 			f.groups[paths.AdminUser] = true
-		}},
-		{"rlvpn group", func(_ *testing.T, f *lifecycleFixture) {
-			f.groups["ripsline"] = true
 		}},
 	}
 	for _, tt := range cases {
@@ -289,12 +278,12 @@ func TestRootLifecycleUnmarkedEvidenceRefuses(t *testing.T) {
 	}
 }
 
-// vpn looks for its own traces and for those of its earlier name, never for
-// other software. An account of a program vpn once installed may be anyone's.
+// vpn looks for its own traces, never for other software. An account of a
+// program vpn once installed may be anyone's.
 func TestLifecycleIgnoresAccountsThatAreNotItsOwn(t *testing.T) {
 	requireRootTestEnvironment(t)
 	f := newLifecycleFixture(t)
-	for _, name := range []string{"bitcoin", "lnd", "syncthing", "vpn-lnd-backup"} {
+	for _, name := range []string{"bitcoin", "lnd", "syncthing", "vpn-lnd-backup", "ripsline"} {
 		f.users[name], f.groups[name] = true, true
 	}
 	if state, err := f.classify(); err != nil || state.Disposition != lifecyclePristine {
@@ -302,8 +291,7 @@ func TestLifecycleIgnoresAccountsThatAreNotItsOwn(t *testing.T) {
 	}
 }
 
-// The first sixteen are what this installer creates. The last four are what
-// v0.6.x left on a machine under its earlier name. The program and its log
+// These sixteen paths are what this installer creates. The program and its log
 // are left out, since they exist before a fresh install starts.
 func TestProductionLifecycleEvidenceInventory(t *testing.T) {
 	fs := productionLifecycleFS()
@@ -324,16 +312,9 @@ func TestProductionLifecycleEvidenceInventory(t *testing.T) {
 		paths.Fail2banJail,
 		paths.VPNDSocketUnit,
 		paths.VPNDServiceUnit,
-		paths.OldSSHDDropIn,
-		"/etc/rlvpn",
-		"/usr/local/bin/rlvpn",
-		"/var/log/rlvpn.log",
 	}
 	if !slices.Equal(fs.unmarkedPaths, want) {
 		t.Errorf("the classifier looks for %v, want %v", fs.unmarkedPaths, want)
-	}
-	if !slices.Equal(fs.conflictPaths, want[16:]) {
-		t.Errorf("a marked install conflicts with %v, want %v", fs.conflictPaths, want[16:])
 	}
 	for _, allowed := range []string{paths.BinaryPath, paths.LogFile} {
 		if slices.Contains(fs.unmarkedPaths, allowed) {
@@ -343,38 +324,6 @@ func TestProductionLifecycleEvidenceInventory(t *testing.T) {
 	if fs.bootstrap != paths.InstallBootstrap || !strings.HasPrefix(fs.bootstrap, fs.bootstrapPrefix) ||
 		!strings.HasSuffix(fs.bootstrap, "service-layout-2") || layoutVersionContent != "service-layout=2\n" {
 		t.Errorf("bootstrap path %q and layout content %q disagree", fs.bootstrap, layoutVersionContent)
-	}
-}
-
-func TestRootLifecycleMarkedConflictRefuses(t *testing.T) {
-	requireRootTestEnvironment(t)
-	f := newLifecycleFixture(t)
-	f.initialize(t)
-	if err := os.WriteFile(f.fs.conflictPaths[0], []byte("old"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.classify(); err == nil ||
-		!strings.Contains(err.Error(), "conflicting") {
-		t.Fatalf("marked conflict accepted: %v", err)
-	}
-}
-
-func TestRootLifecycleMarkedOldIdentityConflictRefuses(t *testing.T) {
-	requireRootTestEnvironment(t)
-	for _, kind := range []string{"user", "group"} {
-		t.Run(kind, func(t *testing.T) {
-			f := newLifecycleFixture(t)
-			f.initialize(t)
-			if kind == "user" {
-				f.users["ripsline"] = true
-			} else {
-				f.groups["ripsline"] = true
-			}
-			if _, err := f.classify(); err == nil ||
-				!strings.Contains(err.Error(), "conflicting") {
-				t.Fatalf("marked old %s accepted: %v", kind, err)
-			}
-		})
 	}
 }
 
@@ -674,23 +623,23 @@ func TestRootLifecycleUnsafeAndMalformedStateRefuses(t *testing.T) {
 func TestRootLifecycleRefusalDoesNotMutateEvidence(t *testing.T) {
 	requireRootTestEnvironment(t)
 	f := newLifecycleFixture(t)
-	legacy := f.fs.unmarkedPaths[2]
-	if err := os.WriteFile(legacy, []byte("preserve me"), 0o600); err != nil {
+	evidence := f.fs.unmarkedPaths[1]
+	if err := os.WriteFile(evidence, []byte("preserve me"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.Stat(legacy)
+	before, err := os.Stat(evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dataBefore, _ := os.ReadFile(legacy)
+	dataBefore, _ := os.ReadFile(evidence)
 	if _, err := f.classify(); err == nil {
-		t.Fatal("legacy evidence accepted")
+		t.Fatal("unmarked evidence accepted")
 	}
-	after, err := os.Stat(legacy)
+	after, err := os.Stat(evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dataAfter, _ := os.ReadFile(legacy)
+	dataAfter, _ := os.ReadFile(evidence)
 	if string(dataAfter) != string(dataBefore) ||
 		after.Mode() != before.Mode() || after.Size() != before.Size() ||
 		!after.ModTime().Equal(before.ModTime()) {

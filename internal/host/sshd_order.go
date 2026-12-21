@@ -54,8 +54,7 @@ func sshReadOrder(mainFile, dir, ours string) error {
 		found = append(found, fmt.Sprintf("found a setting on line %d of %s, above the line that includes %s. sshd reads it before vpn's own file\n\nMove it below that line, so vpn's SSH settings hold for every login", first, mainFile, dir))
 	}
 	// sshd reads the folder's *.conf files in byte order and skips hidden
-	// ones. v0.6.x's file also sorts earlier. The install refuses it before
-	// its start checks run.
+	// ones.
 	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
 		if len(found) == 0 {
