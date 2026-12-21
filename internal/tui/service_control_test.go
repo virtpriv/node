@@ -21,7 +21,6 @@ func TestServiceActionIdentityAndCompletion(t *testing.T) {
 	s := NewSystemHomeScreen(m.screenCtx)
 	m.sectionScreens[secSystem] = s
 	press := func(code rune) tea.Cmd { return statusUpdate(&m, tea.KeyPressMsg{Code: code}) }
-	press(tea.KeyDown)
 	press('r')
 	requestCmd := press('y')
 	if requestCmd == nil {
@@ -88,7 +87,6 @@ func TestServiceMutationRejectsPredatingStatusAtAdmissionAndCompletion(t *testin
 	m.sectionScreens[secSystem] = s
 	m.screenCtx.Status = &app.StatusSnapshot{Services: map[string]app.Observation[bool]{"tor": freshStatus(true)}}
 	before, beforeDone := startStatusCommand(t, statusUpdate(&m, refreshStatusMsg{}), reader)
-	statusUpdate(&m, tea.KeyPressMsg{Code: tea.KeyDown})
 	statusUpdate(&m, tea.KeyPressMsg{Code: 's'})
 	confirm := statusUpdate(&m, tea.KeyPressMsg{Code: 'y'})
 	resultCmd := statusUpdate(&m, confirm())

@@ -5,8 +5,8 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
-	"github.com/charmbracelet/x/ansi"
 	"github.com/virtpriv/node/internal/accountaccess"
 	"github.com/virtpriv/node/internal/app"
 	"github.com/virtpriv/node/internal/theme"
@@ -21,6 +21,7 @@ import (
 const (
 	sshZoneButtons = 0
 	sshZoneKeys    = 1
+	sshZoneAuth    = 2
 )
 
 // ── Messages ───────────────────────────────────────────
@@ -81,23 +82,55 @@ type SSHKeysScreen struct {
 	loadErr       error
 	loaded        bool
 	focusZone     int
-	btnIdx        int
+	authChipIdx   int // 0=Password Auth, 1=Change Password
+	btnIdx        int // 0=Add Key, 1=Account information
 	information   bool
 	detail        *app.AccountDetails
 	detailErr     error
 	detailRequest uint64
 	accountRef    accountaccess.Ref
 	scroll        int
+	maxScroll     int
 }
 
 func NewSSHKeysScreen(
 	ctx *ScreenContext,
 ) *SSHKeysScreen {
-	return &SSHKeysScreen{ctx: ctx}
+	return &SSHKeysScreen{ctx: ctx, focusZone: sshZoneAuth}
 }
 
 func (s *SSHKeysScreen) Init() tea.Cmd {
 	return tea.Batch(s.refresh(), fetchSSHPasswordAuthCmd())
+}
+
+func (s *SSHKeysScreen) HandleWheel(delta int) (Screen, tea.Cmd) {
+	s.scroll = max(0, s.scroll+delta)
+	return s, nil
+}
+
+func (s *SSHKeysScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	s.clampCursor()
+	switch hit.Kind {
+	case hitCardButton:
+		if hit.Idx == 0 || hit.Idx == 1 {
+			s.focusZone = sshZoneAuth
+			s.authChipIdx = hit.Idx
+			return s.HandleKey("enter", tea.KeyPressMsg{})
+		}
+	case hitButton:
+		if hit.Idx == 0 || hit.Idx == 1 {
+			s.focusZone = sshZoneButtons
+			s.btnIdx = hit.Idx
+			return s.HandleKey("enter", tea.KeyPressMsg{})
+		}
+	case hitListRow:
+		if hit.Idx >= 0 && hit.Idx < len(s.keys) {
+			s.focusZone = sshZoneKeys
+			s.keyCursor = hit.Idx
+			return s.openDetailTab()
+		}
+	}
+	return s, nil
 }
 
 func (s *SSHKeysScreen) HandleKey(
@@ -110,16 +143,22 @@ func (s *SSHKeysScreen) HandleKey(
 		return s, tea.Quit
 
 	case "left":
-		if s.focusZone == sshZoneButtons &&
-			s.btnIdx > 0 {
+		if s.focusZone == sshZoneAuth && s.authChipIdx > 0 {
+			s.authChipIdx--
+			return s, nil
+		}
+		if s.focusZone == sshZoneButtons && s.btnIdx > 0 {
 			s.btnIdx--
 			return s, nil
 		}
 		return s, emitFocusSidebar
 
 	case "right":
-		if s.focusZone == sshZoneButtons &&
-			s.btnIdx < 3 {
+		if s.focusZone == sshZoneAuth && s.authChipIdx < 1 {
+			s.authChipIdx++
+			return s, nil
+		}
+		if s.focusZone == sshZoneButtons && s.btnIdx < 1 {
 			s.btnIdx++
 		}
 		return s, nil
@@ -129,49 +168,101 @@ func (s *SSHKeysScreen) HandleKey(
 			s.scroll--
 			return s, nil
 		}
-		if s.focusZone == sshZoneKeys {
+		switch s.focusZone {
+		case sshZoneButtons:
+			if len(s.keys) > 0 {
+				s.focusZone = sshZoneKeys
+				s.keyCursor = len(s.keys) - 1
+			} else {
+				s.focusZone = sshZoneAuth
+			}
+			return s, nil
+		case sshZoneKeys:
 			if s.keyCursor > 0 {
 				s.keyCursor--
+			} else {
+				s.focusZone = sshZoneAuth
+			}
+			return s, nil
+		case sshZoneAuth:
+			if s.ctx.HasTabs {
+				return s, emitFocusTabBar
+			}
+		}
+		return s, nil
+
+	case "down":
+		switch s.focusZone {
+		case sshZoneAuth:
+			s.scroll = 0
+			if len(s.keys) > 0 {
+				s.focusZone = sshZoneKeys
+				s.keyCursor = 0
+			} else if s.information && (s.maxScroll == 0 || s.scroll < s.maxScroll) {
+				s.scroll++
 			} else {
 				s.focusZone = sshZoneButtons
 				s.btnIdx = 0
 			}
 			return s, nil
-		}
-		if s.ctx.HasTabs {
-			return s, emitFocusTabBar
+		case sshZoneKeys:
+			if s.keyCursor < len(s.keys)-1 {
+				s.scroll = 0
+				s.keyCursor++
+				return s, nil
+			}
+			if s.information && (s.maxScroll == 0 || s.scroll < s.maxScroll) {
+				s.scroll++
+				return s, nil
+			}
+			s.focusZone = sshZoneButtons
+			s.btnIdx = 0
+			return s, nil
+		case sshZoneButtons:
+			if s.information && (s.maxScroll == 0 || s.scroll < s.maxScroll) {
+				s.scroll++
+			}
 		}
 		return s, nil
 
-	case "down", "tab":
-		if keyStr == "down" && s.information && (len(s.keys) == 0 || (s.focusZone == sshZoneKeys && s.keyCursor == len(s.keys)-1)) {
-			s.scroll++
-			return s, nil
-		}
-		if s.focusZone == sshZoneButtons {
+	case "tab":
+		s.scroll = 0
+		switch s.focusZone {
+		case sshZoneAuth:
 			if len(s.keys) > 0 {
 				s.focusZone = sshZoneKeys
 				s.keyCursor = 0
-				s.scroll = 0
+			} else {
+				s.focusZone = sshZoneButtons
+				s.btnIdx = 0
 			}
-			return s, nil
-		}
-		if s.focusZone == sshZoneKeys {
-			if s.keyCursor < len(s.keys)-1 {
-				s.keyCursor++
+		case sshZoneKeys:
+			s.focusZone = sshZoneButtons
+			s.btnIdx = 0
+		case sshZoneButtons:
+			if s.btnIdx < 1 {
+				s.btnIdx++
 			}
 		}
 		return s, nil
 
 	case "shift+tab":
 		s.scroll = 0
-		if s.focusZone == sshZoneKeys {
-			s.focusZone = sshZoneButtons
-			s.btnIdx = 0
+		switch s.focusZone {
+		case sshZoneButtons:
+			if len(s.keys) > 0 {
+				s.focusZone = sshZoneKeys
+			} else {
+				s.focusZone = sshZoneAuth
+			}
 			return s, nil
-		}
-		if s.ctx.HasTabs {
-			return s, emitFocusTabBar
+		case sshZoneKeys:
+			s.focusZone = sshZoneAuth
+			return s, nil
+		case sshZoneAuth:
+			if s.ctx.HasTabs {
+				return s, emitFocusTabBar
+			}
 		}
 		return s, nil
 
@@ -179,23 +270,24 @@ func (s *SSHKeysScreen) HandleKey(
 		return s, emitFocusParent
 
 	case "enter":
-		if s.focusZone == sshZoneButtons {
-			switch s.btnIdx {
-			case 0:
-				return s.openAddTab()
-			case 1:
+		switch s.focusZone {
+		case sshZoneAuth:
+			if s.authChipIdx == 0 {
 				return s.openPasswordAuthTab()
-			case 2:
-				return s.openChangePasswordTab()
-			case 3:
-				s.information, s.scroll = !s.information, 0
-				if s.information {
-					return s, s.readInformation()
-				}
+			}
+			return s.openChangePasswordTab()
+		case sshZoneButtons:
+			if s.btnIdx == 0 {
+				return s.openAddTab()
+			}
+			s.information, s.scroll = !s.information, 0
+			if s.information {
+				return s, s.readInformation()
 			}
 			return s, nil
+		case sshZoneKeys:
+			return s.openDetailTab()
 		}
-		return s.openDetailTab()
 	}
 	return s, nil
 }
@@ -266,12 +358,34 @@ func (s *SSHKeysScreen) View(w, h int) string {
 }
 
 func (s *SSHKeysScreen) HelpBindings() []key.Binding {
-	if s.focusZone == sshZoneButtons {
-		return manageButtonBindings(
-			"keys", s.btnIdx, s.ctx.HasTabs)
+	switch s.focusZone {
+	case sshZoneAuth:
+		binds := []key.Binding{
+			bind(theme.KeyLeft+theme.KeyRight, "actions", "left", "right"),
+			kEnter,
+			bind(theme.KeyDown, "keys", "down"),
+		}
+		if s.ctx.HasTabs {
+			binds = append(binds, kUpTabBar)
+		}
+		return append(binds, kBack, kQuit)
+	case sshZoneKeys:
+		return []key.Binding{
+			bind(theme.KeyUp+theme.KeyDown, "keys", "up", "down"),
+			bind(theme.KeyEnter, "open", "enter"),
+			kTabButtons, kBack, kSidebar, kQuit,
+		}
+	default:
+		upLabel := "auth"
+		if len(s.keys) > 0 {
+			upLabel = "keys"
+		}
+		return []key.Binding{
+			bind(theme.KeyLeft+theme.KeyRight, "buttons", "left", "right"),
+			bind(theme.KeyUp, upLabel, "up"),
+			kEnter, kBack, kQuit,
+		}
 	}
-	return homeListBindings(
-		"navigate", "open", "buttons")
 }
 
 // ── Tab openers ────────────────────────────────────────
@@ -346,82 +460,112 @@ func (s *SSHKeysScreen) openDetailTab() (Screen, tea.Cmd) {
 func (s *SSHKeysScreen) viewList(w, h int) string {
 	s.clampCursor()
 	isFocused := s.ctx.ContentFocused
-	onButtons := isFocused &&
-		s.focusZone == sshZoneButtons
+	onAuth := isFocused && s.focusZone == sshZoneAuth
+	onButtons := isFocused && s.focusZone == sshZoneButtons
 
-	// ── Fixed header: title + button ────────────
-	var headerLines []string
-	headerLines = append(headerLines, "")
-	headerLines = append(headerLines,
-		centerPad(
-			theme.Header.Render("vpn"), w))
-	headerLines = append(headerLines, "")
-	headerLines = append(headerLines,
-		renderButtons(
-			[]string{
-				"Add Key",
-				"Password Auth",
-				"Change Password",
-				"Account information",
-			},
-			s.btnIdx, onButtons, w))
-	headerLines = append(headerLines, "")
+	// ── Fixed header: title + rule ──────────────
+	headerPane := newPane(w)
+	headerPane.screenHeader("vpn", "SSH authorized keys and login authentication")
+	header := headerPane.render()
+	headerH := strings.Count(header, "\n") + 1
 
-	// The status comes from sshd's effective configuration.
-	pwAuthLabel := theme.Success.Render("enabled")
-	if !s.ctx.State.SSHPasswordAuthKnown {
-		pwAuthLabel = theme.Warning.Render("unavailable")
-	} else if s.ctx.State.SSHPasswordAuthDisabled {
-		pwAuthLabel = theme.Warning.Render("disabled")
-	}
-	headerLines = append(headerLines,
-		" "+theme.Label.Render(
-			"Effective Password Auth: ")+
-			pwAuthLabel)
-	headerLines = append(headerLines, "")
-
-	headerH := len(strings.Split(strings.Join(headerLines, "\n"), "\n"))
-	header := strings.Join(headerLines, "\n")
-
-	// ── Scrollable body ────────────────────────
+	// ── Scrollable body: auth card + keys table + optional account info ──
 	cursorLine := 0
 	var midLines []string
+	var rowHits []deferredHit
+
+	// Authentication card with inline Password Auth & Change Password chips.
+	pwAuthLabel := theme.Success.Render("enabled")
+	pwBadge := theme.BadgeSuccess.Render("● Enabled")
+	if !s.ctx.State.SSHPasswordAuthKnown {
+		pwAuthLabel = theme.Warning.Render("unavailable")
+		pwBadge = theme.BadgeWarn.Render("? Unavailable")
+	} else if s.ctx.State.SSHPasswordAuthDisabled {
+		pwAuthLabel = theme.Warning.Render("disabled")
+		pwBadge = theme.BadgeWarn.Render("● Disabled")
+	}
+
+	chipLabels := []string{"Password Auth", "Change Password"}
+	var chipParts []string
+	type chipSpan struct {
+		idx int
+		x   int
+		w   int
+	}
+	var chipSpans []chipSpan
+	chipX := 1 // leading space inside card inner row
+	for i, lbl := range chipLabels {
+		if i > 0 {
+			chipParts = append(chipParts, "  ")
+			chipX += 2
+		}
+		st := theme.ChipNormal
+		if onAuth && s.authChipIdx == i {
+			st = theme.ChipAccent
+		}
+		renderedChip := st.Render(lbl)
+		cw := lipgloss.Width(renderedChip)
+		chipSpans = append(chipSpans, chipSpan{idx: i, x: chipX, w: cw})
+		chipParts = append(chipParts, renderedChip)
+		chipX += cw
+	}
+	authBorder := theme.CardBorder
+	if onAuth {
+		authBorder = theme.CardBorderFocus
+	}
+	authRows := []string{
+		" " + theme.Label.Render("Effective Password Auth: ") + pwAuthLabel,
+		" " + strings.Join(chipParts, ""),
+	}
+	authCardPane := newPane(w)
+	authCardPane.lines = nil
+	authCardPane.infoCard("Authentication", pwBadge, authRows, authBorder)
+	// Card lines: 0=top border, 1=title, 2=Effective Password Auth, 3=chips, 4=bottom border
+	chipLineY := len(midLines) + 3
+	for _, sp := range chipSpans {
+		// Card has 1-col left margin (" ") + 1-col left border ("│") = +2 X offset.
+		rowHits = append(rowHits, deferredHit{
+			z: 2, kind: hitCardButton, idx: sp.idx,
+			x: 2 + sp.x, y: chipLineY, w: sp.w, h: 1,
+		})
+	}
+	midLines = append(midLines, authCardPane.lines...)
+	midLines = append(midLines, "")
 
 	if !s.loaded {
 		midLines = append(midLines, " "+theme.Dim.Render("Loading authorized keys..."))
 	} else if s.loadErr != nil {
-		midLines = append(midLines,
-			" "+theme.Warning.Render(
-				s.loadErr.Error()))
+		midLines = append(midLines, " "+theme.Warning.Render(s.loadErr.Error()))
 	} else if len(s.keys) == 0 {
-		midLines = append(midLines,
-			" "+theme.Dim.Render(
-				"No authorized keys found"))
+		midLines = append(midLines, " "+theme.Dim.Render("No authorized keys found"))
 		midLines = append(midLines, "")
-		midLines = append(midLines,
-			" "+theme.Dim.Render(
-				"Press enter to add a key"))
+		midLines = append(midLines, " "+theme.Dim.Render("Select Add Key below to add an SSH key."))
 	} else {
-		body := newPane(w)
-		body.lines = nil
-		widths := accountKeyWidths(w)
-		accountTableRow(body, []string{"Name", "Type", "Status"}, widths, theme.TableHeader, " ")
+		rows := make([][]string, len(s.keys))
 		for i, k := range s.keys {
-			style, marker := theme.Value, " "
-			selected := s.focusZone == sshZoneKeys && s.keyCursor == i
-			if selected && isFocused {
-				style, marker = theme.NavActive, "▸"
-			}
 			name := k.Comment
 			if name == "" {
 				name = "SSH key"
 			}
-			accountTableRow(body, []string{ansi.Truncate(theme.PlainText(name), widths[0], "…"), k.Type, "Configured"}, widths, style, marker)
-			if selected {
-				cursorLine = len(body.lines) - 1
+			rows[i] = []string{name, k.Type, "Configured"}
+		}
+		baseY := len(midLines)
+		tLines, ranges := renderStyledTable(
+			[]string{"Name", "Type", "Status"},
+			rows, w, s.keyCursor, isFocused && s.focusZone == sshZoneKeys,
+		)
+		midLines = append(midLines, tLines...)
+		for i, r := range ranges {
+			for ry := r[0]; ry < r[1]; ry++ {
+				rowHits = append(rowHits, deferredHit{
+					z: 1, kind: hitListRow, idx: i,
+					x: 1, y: baseY + ry, w: max(1, w-2), h: 1,
+				})
+			}
+			if s.focusZone == sshZoneKeys && s.keyCursor == i {
+				cursorLine = baseY + r[1] - 1
 			}
 		}
-		midLines = append(midLines, body.lines...)
 	}
 	if s.information {
 		body := newPane(w)
@@ -437,15 +581,28 @@ func (s *SSHKeysScreen) viewList(w, h int) string {
 
 	midContent := strings.Join(midLines, "\n")
 
-	// ── Viewport ───────────────────────────────
-	vpH := h - headerH
-	if vpH < 1 {
-		vpH = 1
+	// ── Viewport + Fixed Bottom Buttons ────────
+	btnLabels := []string{"Add Key", "Account information"}
+	btnSample := renderButtons(btnLabels, s.btnIdx, onButtons, w)
+	btnH := lipgloss.Height(btnSample)
+	spacer := 1
+	if h-headerH-btnH-spacer < 1 {
+		spacer = 0
+	}
+	vpH := max(h-headerH-btnH-spacer, 1)
+
+	vpRendered, yOff, maxScroll := renderAccountViewportOffset(midContent, w, vpH, cursorLine, &s.scroll)
+	s.maxScroll = maxScroll
+	for _, dh := range rowHits {
+		visY := dh.y - yOff
+		if visY >= 0 && visY < vpH {
+			s.ctx.addContentHit(dh.z, dh.kind, dh.idx, dh.arg, dh.x, headerH+visY, dh.w, dh.h)
+		}
 	}
 
-	vpRendered := renderAccountViewport(midContent, w, vpH, cursorLine, &s.scroll)
-
-	return header + "\n" + vpRendered
+	btnRowY := headerH + vpH + spacer
+	btnLine := renderButtonsWithHits(s.ctx, btnRowY, hitButton, "", btnLabels, s.btnIdx, onButtons, w)
+	return header + "\n" + vpRendered + strings.Repeat("\n", spacer+1) + btnLine
 }
 
 // ── Helpers ───────────────────────────────────────────

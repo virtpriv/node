@@ -20,6 +20,7 @@ func TestSavedUpdateCanBeResumedWithoutReleaseDiscovery(t *testing.T) {
 	client := &nodeUpdateClientStub{status: protocol.Status{ID: strings.Repeat("a", 64), Version: "0.7.1-rc.1", Phase: "failed", Active: true}}
 	ctx := &ScreenContext{NodeUpdates: client, Version: "0.7.0"}
 	home := NewSystemHomeScreen(ctx)
+	home.focusZone = sysHomeZoneButtons
 	home.btnIdx = slices.Index(home.buttonActions(), sysBtnUpdates)
 	if home.btnIdx < 0 {
 		t.Fatal("saved update is unreachable without release discovery")
@@ -320,20 +321,22 @@ func drawNodeUpdates(t *testing.T, ctx *ScreenContext, s *NodeUpdateScreen) (str
 		tabs: []openTab{{Kind: tabNodeUpdates, Section: secSystem, Screen: s}},
 	}
 	m.nav.ActiveItem, m.nav.Cursor = secSystem, secSystem
+	lay := computeLayout(m.width, m.height, m.hasDetailTabs())
 	raw := m.viewMain()
 	rows := strings.Split(ansi.Strip(raw), "\n")
-	if len(rows) != theme.FrameHeight+1 || !strings.HasPrefix(rows[0], "╭") || !strings.HasPrefix(rows[theme.FrameHeight-1], "╰") {
-		t.Fatalf("frame is not %d rows:\n%s", theme.FrameHeight, strings.Join(rows, "\n"))
+	if len(rows) != lay.frameH+1 || !strings.HasPrefix(rows[0], "╭") || !strings.HasPrefix(rows[lay.frameH-1], "╰") {
+		t.Fatalf("frame is not %d rows:\n%s", lay.frameH, strings.Join(rows, "\n"))
 	}
-	// The screen's rows lie between the line under the top bar and the
-	// frame's bottom border, so a blank row under the screen counts too.
+	// The screen's rows lie between the line under the tab bar (or header) and
+	// the frame's bottom border, so a blank row under the screen counts too.
+	startRow := lay.contentY - lay.offsetY
 	var content []string
-	for _, row := range rows[2+theme.TopBarRows : theme.FrameHeight-1] {
-		if lipgloss.Width(row) != tuiWidth {
-			t.Fatalf("frame row is not %d columns: %q", tuiWidth, row)
+	for _, row := range rows[startRow : lay.frameH-1] {
+		if lipgloss.Width(row) != lay.frameW {
+			t.Fatalf("frame row is not %d columns: %q", lay.frameW, row)
 		}
 		cells := []rune(row)
-		content = append(content, string(cells[theme.SidebarWidth+2:len(cells)-1]))
+		content = append(content, string(cells[lay.sidebarW+2:len(cells)-1]))
 	}
 	return raw, content
 }

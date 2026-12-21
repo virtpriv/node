@@ -13,27 +13,25 @@ import (
 	"github.com/virtpriv/node/internal/monero"
 )
 
-func TestAddonsHomeOpensInstallOrManageTab(t *testing.T) {
+func TestMoneroHomeShowsInstallOrStatusDirectly(t *testing.T) {
 	ctx := &ScreenContext{Cfg: config.Default(), State: &RuntimeState{}, ContentFocused: true}
-	home := NewAddonsHomeScreen(ctx)
+	home := NewMoneroHomeScreen(ctx)
 
-	if view := ansi.Strip(home.View(67, 31)); !strings.Contains(view, "Monero") || !strings.Contains(view, "Not enabled") {
-		t.Fatalf("disabled view missing expected text:\n%s", view)
-	}
-	_, cmd := home.HandleKey("enter", tea.KeyPressMsg{Code: tea.KeyEnter})
-	if cmd == nil {
-		t.Fatal("enter on disabled Monero returned no command")
-	}
-	msg, ok := cmd().(openTabMsg)
-	if !ok || msg.Kind != tabMoneroInstall {
-		t.Fatalf("got %#v, want tabMoneroInstall", msg)
+	if view := ansi.Strip(home.View(67, 31)); !strings.Contains(view, "Monero") || !strings.Contains(view, "Not installed") || !strings.Contains(view, "Install Monero") {
+		t.Fatalf("disabled view missing expected install prompt:\n%s", view)
 	}
 
 	ctx.Cfg.MoneroEnabled = true
-	_, cmd = home.HandleKey("enter", tea.KeyPressMsg{Code: tea.KeyEnter})
-	msg, ok = cmd().(openTabMsg)
-	if !ok || msg.Kind != tabMonero {
-		t.Fatalf("got %#v, want tabMonero", msg)
+	if view := ansi.Strip(home.View(67, 31)); !strings.Contains(view, "Monero") || !strings.Contains(view, "Wallet Connection") {
+		t.Fatalf("enabled view missing expected status screen:\n%s", view)
+	}
+	_, cmd := home.HandleKey("enter", tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("enter on Wallet Connection returned no command")
+	}
+	msg, ok := cmd().(openTabMsg)
+	if !ok || msg.Kind != tabMoneroWallet {
+		t.Fatalf("got %#v, want tabMoneroWallet", msg)
 	}
 }
 

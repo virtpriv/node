@@ -60,9 +60,7 @@ func TestAccountImportFreezesReviewAndRoutesHiddenCompletion(t *testing.T) {
 		return msg
 	}
 	run(s.Init())
-	press(tea.KeyDown)
 	oldRead := run(press(tea.KeyEnter))
-	press(tea.KeyDown)
 	refresh := press('r')
 	if refresh == nil {
 		t.Fatal("refresh not admitted")

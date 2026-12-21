@@ -259,22 +259,31 @@ func (s *SSHKeyAddScreen) submit() (Screen, tea.Cmd) {
 	return s, s.addCommand(value)
 }
 
+func (s *SSHKeyAddScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	if hit.Kind != hitButton || s.step != sshAddStepInput {
+		return s, nil
+	}
+	if hit.Idx == 0 || hit.Idx == 1 {
+		s.focusZone = sshAddZoneButtons
+		s.keyInput.Blur()
+		s.btnIdx = hit.Idx
+		return s.HandleKey("enter", tea.KeyPressMsg{})
+	}
+	return s, nil
+}
+
 func (s *SSHKeyAddScreen) viewInput(w, h int) string {
-	p := newPane(w)
-	p.title(theme.Header, "Add SSH Key")
-	p.blank()
-	p.dim("On your local machine, run in Terminal:")
-	p.blank()
-	p.mono("ssh-keygen -t ed25519 -f ~/.ssh/virtual-private-node-key -C vpn")
-	p.blank()
-	p.dim("Generate a passphrase with a password")
-	p.dim("manager. You will enter it twice.")
-	p.blank()
-	p.dim("Then display your new public key to copy:")
-	p.blank()
-	p.mono("cat ~/.ssh/virtual-private-node-key.pub")
-	p.blank()
-	p.dim("Paste the output below.")
+	p := newPaneCtx(s.ctx, w)
+	p.screenHeader("Add SSH Key", "Authorize a new SSH public key for vpn login")
+
+	innerW := max(w-4, 20)
+	var guide []string
+	guide = append(guide, wrapCardLines(theme.Dim, "1. On your local machine, generate a key with a passphrase:", innerW)...)
+	guide = append(guide, wrapMonoCardLines("ssh-keygen -t ed25519 -f ~/.ssh/virtual-private-node-key -C vpn", innerW)...)
+	guide = append(guide, "")
+	guide = append(guide, wrapCardLines(theme.Dim, "2. Display your new public key and paste it below:", innerW)...)
+	guide = append(guide, wrapMonoCardLines("cat ~/.ssh/virtual-private-node-key.pub", innerW)...)
+	p.infoCard("Local Machine Commands", "", guide, theme.CardBorder)
 	p.blank()
 
 	isFocused := s.ctx.ContentFocused

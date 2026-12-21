@@ -851,6 +851,16 @@ func (m wizardModel) View() tea.View {
 	v.BackgroundColor, v.ForegroundColor = theme.ColorBackground, theme.ColorText
 	v.AltScreen = true
 	v.WindowTitle = "Virtual Private Node"
+	switch m.phase {
+	case wzSteps:
+		pct := (m.stepsDone() * 100) / max(1, len(m.steps))
+		v.ProgressBar = tea.NewProgressBar(tea.ProgressBarDefault, pct)
+	case wzDone:
+		if m.failed || m.completeErr != "" {
+			pct := (m.stepsDone() * 100) / max(1, len(m.steps))
+			v.ProgressBar = tea.NewProgressBar(tea.ProgressBarError, pct)
+		}
+	}
 	return v
 }
 

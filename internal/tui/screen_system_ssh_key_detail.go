@@ -145,6 +145,11 @@ func (s *SSHKeyDetailScreen) handleViewKey(
 		return s, nil
 	case "backspace":
 		return s, emitFocusParent
+	case "c":
+		if s.keyInfo.Fingerprint != "" {
+			return s, copyToClipboardCmd("fingerprint", s.keyInfo.Fingerprint)
+		}
+		return s, nil
 	case "enter":
 		if s.viewBtnIdx == 0 {
 			return s, closeSSHScreenCmd(s)
@@ -157,24 +162,47 @@ func (s *SSHKeyDetailScreen) handleViewKey(
 	return s, nil
 }
 
+func (s *SSHKeyDetailScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	if hit.Kind != hitButton {
+		return s, nil
+	}
+	switch s.step {
+	case sshKeyDetailStepView:
+		if hit.Idx == 0 || hit.Idx == 1 {
+			s.viewBtnIdx = hit.Idx
+			return s.handleViewKey("enter")
+		}
+	case sshKeyDetailStepConfirm:
+		if hit.Idx == 0 || hit.Idx == 1 {
+			s.confirmIdx = hit.Idx
+			return s.handleConfirmKey("enter")
+		}
+	}
+	return s, nil
+}
+
 func (s *SSHKeyDetailScreen) viewDetail(
 	w, h int,
 ) string {
 	k := s.keyInfo
-	p := newPane(w)
+	p := newPaneCtx(s.ctx, w)
 
 	comment := theme.PlainText(k.Comment)
 	if comment == "" {
 		comment = "(no comment)"
 	}
-	p.title(theme.Header, comment)
+	p.screenHeader(comment, "Authorized SSH public key for vpn")
 
-	p.field("Type:        ", k.Type)
-	p.labelLine("Fingerprint:")
-	p.monoWrap(k.Fingerprint)
-	if k.Comment != "" {
-		p.field("Comment:     ", theme.PlainText(k.Comment))
+	innerW := max(w-4, 20)
+	rows := []string{
+		" " + theme.Label.Render("Type:        ") + theme.Value.Render(k.Type),
+		" " + theme.Label.Render("Fingerprint:"),
 	}
+	rows = append(rows, wrapMonoCardLines(k.Fingerprint, innerW)...)
+	if k.Comment != "" {
+		rows = append(rows, " "+theme.Label.Render("Comment:     ")+theme.Value.Render(theme.PlainText(k.Comment)))
+	}
+	p.infoCard("Key Details", "", rows, theme.CardBorder)
 
 	p.appendError(s.removeErr)
 
@@ -228,22 +256,24 @@ func (s *SSHKeyDetailScreen) handleConfirmKey(
 func (s *SSHKeyDetailScreen) viewConfirm(
 	w, h int,
 ) string {
-	p := newPane(w)
+	p := newPaneCtx(s.ctx, w)
 
 	comment := theme.PlainText(s.keyInfo.Comment)
 	if comment == "" {
 		comment = "this key"
 	}
-	p.title(theme.Warning, "Remove "+comment+"?")
-	p.blank()
+	p.screenHeader("Remove "+comment+"?", "Confirm SSH public key removal")
 
-	p.field("Type:        ", s.keyInfo.Type)
-	p.labelLine("Fingerprint:")
-	p.monoWrap(s.keyInfo.Fingerprint)
-	if s.keyInfo.Comment != "" {
-		p.field("Comment:     ", theme.PlainText(s.keyInfo.Comment))
+	innerW := max(w-4, 20)
+	rows := []string{
+		" " + theme.Label.Render("Type:        ") + theme.Value.Render(s.keyInfo.Type),
+		" " + theme.Label.Render("Fingerprint:"),
 	}
-
+	rows = append(rows, wrapMonoCardLines(s.keyInfo.Fingerprint, innerW)...)
+	if s.keyInfo.Comment != "" {
+		rows = append(rows, " "+theme.Label.Render("Comment:     ")+theme.Value.Render(theme.PlainText(s.keyInfo.Comment)))
+	}
+	p.infoCard("Key to Remove", theme.BadgeDanger.Render("● Danger"), rows, theme.CardBorderDanger)
 	p.blank()
 
 	p.warn("Keep another tested way to log in.")

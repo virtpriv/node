@@ -5,6 +5,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/virtpriv/node/internal/monero"
 	"github.com/virtpriv/node/internal/theme"
@@ -17,7 +18,7 @@ type moneroWalletInfoMsg struct {
 
 // MoneroWalletScreen displays the staged Tor v3 .onion hostname, restricted
 // RPC port (18089), username, and password so the owner can connect phone or
-// laptop wallets to their node over Tor.
+// laptop wallets to their node over Tor. Supports OSC 52 clipboard copy.
 type MoneroWalletScreen struct {
 	ctx          *ScreenContext
 	loaded       bool
@@ -28,9 +29,13 @@ type MoneroWalletScreen struct {
 }
 
 func NewMoneroWalletScreen(ctx *ScreenContext) *MoneroWalletScreen {
+	reader := monero.ReadConnectionInfo
+	if ctx != nil && ctx.ReadMoneroWallet != nil {
+		reader = ctx.ReadMoneroWallet
+	}
 	return &MoneroWalletScreen{
 		ctx:      ctx,
-		readInfo: monero.ReadConnectionInfo,
+		readInfo: reader,
 	}
 }
 
@@ -48,6 +53,11 @@ func (s *MoneroWalletScreen) refresh() tea.Cmd {
 	}
 }
 
+const (
+	walletChipCopyOnion    = 0
+	walletChipCopyPassword = 1
+)
+
 func (s *MoneroWalletScreen) buttons() []string {
 	if !s.loaded {
 		return []string{"Reading..."}
@@ -62,6 +72,46 @@ func (s *MoneroWalletScreen) buttons() []string {
 	}
 	out = append(out, "Refresh")
 	return out
+}
+
+func (s *MoneroWalletScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	switch hit.Kind {
+	case hitCardButton:
+		if !s.loaded {
+			return s, nil
+		}
+		switch hit.Idx {
+		case walletChipCopyOnion:
+			if s.info.OnionErr == nil && s.info.OnionHost != "" {
+				return s, copyToClipboardCmd("onion host", s.info.OnionHost)
+			}
+		case walletChipCopyPassword:
+			if s.info.PassErr == nil && s.info.Password != "" {
+				return s, copyToClipboardCmd("RPC password", s.info.Password)
+			}
+		}
+	case hitButton:
+		buttons := s.buttons()
+		if hit.Idx >= 0 && hit.Idx < len(buttons) {
+			s.btnIdx = hit.Idx
+			return s.activateButton(buttons[hit.Idx])
+		}
+	}
+	return s, nil
+}
+
+func (s *MoneroWalletScreen) activateButton(name string) (Screen, tea.Cmd) {
+	if !s.loaded {
+		return s, nil
+	}
+	switch name {
+	case "Show Password", "Hide Password":
+		s.showPassword = !s.showPassword
+	case "Refresh":
+		s.showPassword = false
+		return s, s.refresh()
+	}
+	return s, nil
 }
 
 func (s *MoneroWalletScreen) HandleKey(keyStr string, _ tea.KeyPressMsg) (Screen, tea.Cmd) {
@@ -90,17 +140,21 @@ func (s *MoneroWalletScreen) HandleKey(keyStr string, _ tea.KeyPressMsg) (Screen
 		return s, nil
 	case "backspace":
 		return s, emitFocusParent
+	case "c":
+		if s.loaded && s.info.OnionErr == nil && s.info.OnionHost != "" {
+			return s, copyToClipboardCmd("onion host", s.info.OnionHost)
+		}
+		return s, nil
+	case "p":
+		if s.loaded && s.info.PassErr == nil && s.info.Password != "" {
+			return s, copyToClipboardCmd("RPC password", s.info.Password)
+		}
+		return s, nil
 	case "enter":
 		if !s.loaded || s.btnIdx >= len(buttons) {
 			return s, nil
 		}
-		switch buttons[s.btnIdx] {
-		case "Show Password", "Hide Password":
-			s.showPassword = !s.showPassword
-		case "Refresh":
-			s.showPassword = false
-			return s, s.refresh()
-		}
+		return s.activateButton(buttons[s.btnIdx])
 	}
 	return s, nil
 }
@@ -121,34 +175,75 @@ func (s *MoneroWalletScreen) HandleMsg(msg tea.Msg) (Screen, tea.Cmd) {
 }
 
 func (s *MoneroWalletScreen) View(w, h int) string {
-	p := newPane(w)
-	p.title(theme.Header, "ɱ Monero Wallet RPC (Tor)")
+	p := newPaneCtx(s.ctx, w)
+	p.screenHeader("Monero Wallet RPC", "Tor v3 hidden service credentials for remote wallets")
 
 	if !s.loaded {
-		p.dim("Reading wallet connection credentials...")
+		p.infoCard("Connection Details", "", []string{
+			" " + theme.Dim.Render("Reading wallet connection credentials..."),
+		}, theme.CardBorder)
 		return p.renderWithBottomButtons(s.buttons(), s.btnIdx, false, h)
 	}
 
-	p.labelLine("Tor Onion Host:")
+	boxW := max(w-2, 24)
+	innerW := boxW - 2
+
+	var onionRows []string
+	onionRight := ""
 	if s.info.OnionErr != nil {
-		p.warnWrapWords("Tor onion address unavailable. Check: systemctl status vpn-monero-onion.service")
+		onionRows = append(onionRows, wrapCardLines(theme.Warning, "Tor onion address unavailable. Check: systemctl status vpn-monero-onion.service", innerW)...)
 	} else {
-		p.monoWrap(s.info.OnionHost)
+		if s.info.OnionHost != "" {
+			onionRight = theme.ChipNormal.Render("c Copy Onion")
+		}
+		host := s.info.OnionHost
+		lineW := max(innerW-1, 16)
+		for len(host) > 0 {
+			end := min(lineW, len(host))
+			onionRows = append(onionRows, " "+theme.Mono.Render(host[:end]))
+			host = host[end:]
+		}
+	}
+	onionCardY := p.lineCount()
+	p.infoCard("Tor Onion Host", onionRight, onionRows, theme.CardBorder)
+	if onionRight != "" {
+		cw := lipgloss.Width(onionRight)
+		cx := 2 + innerW - 1 - cw
+		p.ctx.addContentHit(2, hitCardButton, walletChipCopyOnion, "", cx, onionCardY+1, cw, 1)
 	}
 	p.blank()
-	p.field("Port:     ", fmt.Sprintf("%d", s.info.Port))
-	p.field("Username: ", s.info.Username)
+
+	passVal := "••••••••"
+	passRight := ""
 	if s.info.PassErr != nil || s.info.Password == "" {
-		p.warnWrapWords("Staged RPC password unavailable. Check: journalctl -t vpnd")
-	} else if s.showPassword {
-		p.field("Password: ", s.info.Password)
+		passVal = "unavailable"
 	} else {
-		p.field("Password: ", "••••••••")
+		passRight = theme.ChipNormal.Render("p Copy Password")
+		if s.showPassword {
+			passVal = s.info.Password
+		}
+	}
+	credPairs := [][2]string{
+		{"Port", fmt.Sprintf("%d", s.info.Port)},
+		{"Username", s.info.Username},
+		{"Password", passVal},
+		{"TLS / SSL", "Disabled (Tor)"},
+	}
+	credRows := kvGrid(credPairs, innerW)
+	if s.info.PassErr != nil || s.info.Password == "" {
+		credRows = append(credRows, "", " "+theme.Warning.Render("Staged RPC password unavailable. Check: journalctl -t vpnd"))
+	}
+	credCardY := p.lineCount()
+	p.infoCard("RPC Credentials", passRight, credRows, theme.CardBorder)
+	if passRight != "" {
+		cw := lipgloss.Width(passRight)
+		cx := 2 + innerW - 1 - cw
+		p.ctx.addContentHit(2, hitCardButton, walletChipCopyPassword, "", cx, credCardY+1, cw, 1)
 	}
 	p.blank()
-	p.dimWrap("In your wallet (Cake, Feather, Monero GUI), enable Tor routing, " +
-		"enter the onion host, port, username and password above, and leave " +
-		"TLS/SSL disabled (Tor encrypts the connection end-to-end).")
+
+	p.dimWrap("In Cake, Feather, or Monero GUI, enable Tor routing, enter the onion host, " +
+		"port, username, and password above, and leave TLS/SSL disabled.")
 
 	buttons := s.buttons()
 	idx := min(s.btnIdx, max(len(buttons)-1, 0))
@@ -156,5 +251,12 @@ func (s *MoneroWalletScreen) View(w, h int) string {
 }
 
 func (s *MoneroWalletScreen) HelpBindings() []key.Binding {
-	return actionButtonBindings(s.btnIdx, s.ctx.HasTabs)
+	binds := actionButtonBindings(s.btnIdx, s.ctx.HasTabs)
+	if s.loaded && s.info.OnionErr == nil && s.info.OnionHost != "" {
+		binds = append(binds, bind("c", "copy onion", "c"))
+	}
+	if s.loaded && s.info.PassErr == nil && s.info.Password != "" {
+		binds = append(binds, bind("p", "copy pass", "p"))
+	}
+	return binds
 }

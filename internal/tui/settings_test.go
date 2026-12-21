@@ -16,6 +16,7 @@ import (
 func testRelease(t *testing.T, ctx *ScreenContext, tag string) (*SettingsScreen, tea.Cmd) {
 	t.Helper()
 	s := &SettingsScreen{ctx: ctx}
+	s.HandleKey("right", tea.KeyPressMsg{}) // from Accounts to Test release
 	s.HandleKey("enter", tea.KeyPressMsg{})
 	if s.release == nil {
 		t.Fatal("Test release did not open its form")

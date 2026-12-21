@@ -32,9 +32,8 @@ const (
 	tabSSHChangePassword                // change login password
 	tabSettings                         // the TUI's settings and Test release
 	tabPromiseDetails                   // every finding behind the Promises card
-	tabMonero                           // Monero add-on management
-	tabMoneroInstall                    // Monero add-on install flow
 	tabMoneroWallet                     // Monero remote wallet Tor RPC credentials
+	tabJournal                          // Scrollable in-TUI service journal viewer
 )
 
 type openTab struct {
@@ -113,6 +112,14 @@ type Model struct {
 	// Zero means "no memory yet, fall back to tab 1".
 	//
 	sectionFocus [numSections]int
+
+	// Transient toast feedback shown in the header bar (e.g. clipboard copy).
+	toastText string
+	toastID   uint64
+
+	// previewMode disables persistent preference writes and external network
+	// checks when running the local interactive preview binary.
+	previewMode bool
 }
 
 func NewModel(
@@ -137,12 +144,15 @@ func NewModel(
 	}
 	m.sectionScreens[secSystem] =
 		NewSystemHomeScreen(m.screenCtx)
-	m.sectionScreens[secAddons] =
-		NewAddonsHomeScreen(m.screenCtx)
+	m.sectionScreens[secMonero] =
+		NewMoneroHomeScreen(m.screenCtx)
 	return m
 }
 
 func (m Model) savePreferences() {
+	if m.previewMode {
+		return
+	}
 	if err := config.SavePreferences(m.prefs); err != nil {
 		logger.TUI(
 			"ERROR: failed to save TUI preferences: %v", err)
@@ -201,6 +211,12 @@ func observeRuntimeState() *RuntimeState {
 }
 
 func (m Model) Init() tea.Cmd {
+	if m.previewMode {
+		return tea.Batch(
+			requestStatusCmd,
+			requestPromisesCmd,
+			tickEveryCmd(m.pollInterval()))
+	}
 	return tea.Batch(
 		requestStatusCmd,
 		requestPromisesCmd,
