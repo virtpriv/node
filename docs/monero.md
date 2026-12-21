@@ -15,9 +15,9 @@ transactions over Tor.
   mainnet blockchain takes roughly 105 GiB and grows by about 10–12 GiB per
   year; the rest is headroom for LMDB database resizes, logs, and Debian
   updates.
-- The base installer does not require 150 GiB. The Monero add-on checks free
-  space before changing anything on the machine and refuses cleanly if space
-  is short.
+- The base installer enforces no storage requirement. The Monero add-on checks
+  free space before changing anything on the machine and refuses cleanly if
+  space is short.
 
 ## Step 1. Install Monero on Your Node
 

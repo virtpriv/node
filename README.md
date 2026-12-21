@@ -30,12 +30,13 @@ called rlvpn. None of those releases are maintained. If you run one,
 
 - A fresh Debian 13 amd64 machine set aside for the node, whose software
   comes only from Debian
-- 2 (v)CPU, 4+ GB RAM, 90+ GB total SSD. These sizes are the ones the
-  Bitcoin and Lightning node needed. What the base needs has not been
-  measured yet.
-- The installer refuses a machine with less than 3.4 GB of memory or 80 GB
-  of disk. It refuses before it changes anything but its own log,
-  `/var/log/vpn.log`, and a lock file under `/run` that a restart clears.
+- 2 (v)CPU, 4+ GB RAM. Storage depends on the add-ons you install (for
+  example, the Monero add-on requires 150 GiB free on `/var/lib`). The
+  CPU and memory sizes are the ones the Bitcoin and Lightning node needed;
+  what the base needs has not been measured yet.
+- The installer refuses a machine with less than 3.4 GB of memory. It
+  refuses before it changes anything but its own log, `/var/log/vpn.log`,
+  and a lock file under `/run` that a restart clears.
 - A container plan (LXC, OpenVZ and the like) is refused. Use a virtual
   machine or a computer of its own.
 - A machine without sudo is fine. Log in as root, and the installer adds
