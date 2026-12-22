@@ -102,6 +102,12 @@ func (s *SSHKeyAddScreen) HandleMsg(
 				s.addErr = "Paste one public key at a time"
 				return s, nil
 			}
+			if len(line) > app.MaxSSHKeyLineBytes {
+				s.keyInput.SetValue("")
+				s.addErr = "Public key exceeds the 8 KiB OpenSSH limit"
+				return s, nil
+			}
+			s.addErr = ""
 			s.keyInput.SetValue(line)
 		}
 		return s, nil

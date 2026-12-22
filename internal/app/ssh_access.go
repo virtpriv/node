@@ -14,6 +14,9 @@ import (
 
 type SSHKey = sshkeys.Key
 
+// MaxSSHKeyLineBytes is the OpenSSH authorized_keys line limit enforced by ParseSSHKey.
+const MaxSSHKeyLineBytes = sshkeys.MaxLineBytes
+
 // SSHAuth is the narrow privileged boundary. Key files are edited as the operator.
 type SSHAuth interface {
 	PasswordAuth() (bool, error)

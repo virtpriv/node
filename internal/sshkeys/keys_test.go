@@ -46,6 +46,13 @@ func TestParseRejectsMalformedAndUnsupportedKeys(t *testing.T) {
 	if key.Fingerprint != ssh.FingerprintSHA256(parsed) || key.Comment != "workstation" {
 		t.Fatalf("incorrect key: %+v", key)
 	}
+	exact := valid + " " + strings.Repeat("x", MaxLineBytes-len(valid)-1)
+	if _, err := Parse(exact); err != nil {
+		t.Fatalf("rejected %d-byte key line: %v", MaxLineBytes, err)
+	}
+	if _, err := Parse(exact + "x"); err == nil {
+		t.Fatalf("accepted %d-byte key line", MaxLineBytes+1)
+	}
 }
 
 func TestKeysDeduplicatesAndExcludesMalformedEntries(t *testing.T) {
