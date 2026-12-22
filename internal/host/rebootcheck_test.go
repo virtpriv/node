@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -176,5 +177,19 @@ func TestRebootCheckHookNeverFails(t *testing.T) {
 	rebootCheckHook(h, &out, &errOut)
 	if out.Len() != 0 || strings.Count(errOut.String(), "\n") != 1 {
 		t.Fatalf("stdout %q, stderr %q, want one stderr line", out.String(), errOut.String())
+	}
+}
+
+func TestCompareDebianVersionsCapturesStderr(t *testing.T) {
+	if _, err := exec.LookPath("dpkg"); err != nil {
+		t.Skip("dpkg not installed")
+	}
+	_, err := compareDebianVersions("1.0", "not-an-op", "2.0")
+	if err == nil {
+		t.Fatal("invalid operator succeeded")
+	}
+	_, after, ok := strings.Cut(err.Error(), "exit status 2: ")
+	if !ok || after == "" {
+		t.Fatalf("stderr missing from error: %v", err)
 	}
 }

@@ -35,9 +35,11 @@ type MemInfo struct {
 func ReadDisk(ctx context.Context, path string) (DiskInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "df", "-B1", "--output=size,used,pcent", path).Output()
+	cmd := exec.CommandContext(ctx, "df", "-B1", "--output=size,used,pcent", path)
+	cmd.WaitDelay = commandWaitDelay
+	out, err := cmd.Output()
 	if err != nil {
-		return DiskInfo{}, err
+		return DiskInfo{}, CommandContextError(ctx, err, nil)
 	}
 	return parseDisk(string(out))
 }
@@ -102,10 +104,10 @@ func ReadServiceState(ctx context.Context, name string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "systemctl", "show", "--property=ActiveState", "--value", name)
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = commandWaitDelay
 	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return "", CommandContextError(ctx, err, nil)
 	}
 	state := strings.TrimSpace(string(out))
 	switch state {
@@ -252,9 +254,11 @@ func detectPublicIPv4() string {
 func ReadPublicIPv4(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ip", "-4", "route", "get", "1.1.1.1").Output()
+	cmd := exec.CommandContext(ctx, "ip", "-4", "route", "get", "1.1.1.1")
+	cmd.WaitDelay = commandWaitDelay
+	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return "", CommandContextError(ctx, err, nil)
 	}
 	ip := ParseSourceIP(string(out))
 	if ip == "" {
@@ -332,10 +336,10 @@ func ReadUnitProperties(ctx context.Context, units []string, properties ...strin
 	defer cancel()
 	args := []string{"show", "--timestamp=unix", "--property=Id," + strings.Join(properties, ",")}
 	cmd := exec.CommandContext(ctx, "systemctl", append(args, units...)...)
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = commandWaitDelay
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, err
+		return nil, CommandContextError(ctx, err, nil)
 	}
 	return ParseUnitProperties(string(out)), nil
 }

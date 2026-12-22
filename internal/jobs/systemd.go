@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/virtpriv/node/internal/paths"
+	"github.com/virtpriv/node/internal/system"
 	"github.com/virtpriv/node/internal/update"
 )
 
@@ -43,7 +44,7 @@ func StartUnit(id, title string) error {
 func unitAlive(id string) (bool, error) {
 	out, err := exec.Command("systemctl", "show", "--property=ActiveState", "--value", UnitName(id)).Output()
 	if err != nil {
-		return false, fmt.Errorf("read %s: %w", UnitName(id), err)
+		return false, fmt.Errorf("read %s: %w", UnitName(id), system.CommandError(err, nil))
 	}
 	switch state := strings.TrimSpace(string(out)); state {
 	case "active", "activating", "deactivating", "reloading", "refreshing":

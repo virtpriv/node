@@ -96,10 +96,23 @@ func TestLoginEvidenceAcrossReadBoundaries(t *testing.T) {
 // Run real child processes through the production command/wait path without
 // reading the test machine's journal or invoking SSH.
 func TestAdminLoginCommandEvidenceFailureAndBound(t *testing.T) {
-	for _, mode := range []string{"publickey", "password", "empty", "other-user", "partial-failure", "failure", "oversize", "block"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, stderr, wantErr string
+	}{
+		{name: "publickey", mode: "publickey"},
+		{name: "password", mode: "password"},
+		{name: "empty", mode: "empty"},
+		{name: "other-user", mode: "other-user"},
+		{name: "partial-failure", mode: "partial-failure"},
+		{name: "failure", mode: "failure"},
+		{name: "failure with stderr", mode: "failure", stderr: "Failed to open journal: Permission denied\n", wantErr: "Failed to open journal: Permission denied"},
+		{name: "oversize", mode: "oversize"},
+		{name: "block", mode: "block"},
+		{name: "block with stderr", mode: "block", stderr: "Journal busy\n", wantErr: "Journal busy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			timeout := 5 * time.Second
-			if mode == "block" {
+			if tc.mode == "block" {
 				timeout = 200 * time.Millisecond
 			}
 			var child *exec.Cmd
@@ -110,19 +123,22 @@ func TestAdminLoginCommandEvidenceFailureAndBound(t *testing.T) {
 					t.Fatalf("unexpected journal command: %s %v", name, args)
 				}
 				child = exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAdminLoginProcess$")
-				child.Env = append(os.Environ(), "VPN_LOGIN_EVIDENCE_TEST="+mode)
+				child.Env = append(os.Environ(), "VPN_LOGIN_EVIDENCE_TEST="+tc.mode, "VPN_LOGIN_EVIDENCE_STDERR="+tc.stderr)
 				return child
 			})
-			wantObserved := mode == "publickey" || mode == "password"
-			wantError := mode == "partial-failure" || mode == "failure" || mode == "oversize" || mode == "block"
+			wantObserved := tc.mode == "publickey" || tc.mode == "password"
+			wantError := tc.mode == "partial-failure" || tc.mode == "failure" || tc.mode == "oversize" || tc.mode == "block"
 			if observed != wantObserved || (err != nil) != wantError {
 				t.Fatalf("observed=%v error=%v", observed, err)
 			}
 			if child.ProcessState == nil {
 				t.Fatal("journal process not reaped")
 			}
-			if mode == "block" && !errors.Is(err, context.DeadlineExceeded) {
+			if tc.mode == "block" && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("deadline lost: %v", err)
+			}
+			if tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %q, want substring %q", err.Error(), tc.wantErr)
 			}
 		})
 	}
@@ -132,6 +148,9 @@ func TestAdminLoginProcess(t *testing.T) {
 	mode := os.Getenv("VPN_LOGIN_EVIDENCE_TEST")
 	if mode == "" {
 		return
+	}
+	if msg := os.Getenv("VPN_LOGIN_EVIDENCE_STDERR"); msg != "" {
+		_, _ = os.Stderr.WriteString(msg)
 	}
 	switch mode {
 	case "publickey", "password":

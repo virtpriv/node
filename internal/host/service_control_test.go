@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,14 @@ import (
 
 // The child stands in for systemctl and cannot operate on real services.
 func TestServiceControlProcess(t *testing.T) {
-	switch os.Getenv("VPN_SERVICE_CONTROL_TEST") {
+	mode := os.Getenv("VPN_SERVICE_CONTROL_TEST")
+	if mode == "" {
+		return
+	}
+	if msg := os.Getenv("VPN_SERVICE_CONTROL_STDERR"); msg != "" {
+		_, _ = os.Stderr.WriteString(msg)
+	}
+	switch mode {
 	case "success":
 		os.Exit(0)
 	case "fail":
@@ -27,9 +35,10 @@ func TestServiceControlProcess(t *testing.T) {
 
 func TestServiceControlExecutionAndPostcondition(t *testing.T) {
 	for _, tc := range []struct {
-		name, action, mode, state string
-		queryErr                  error
-		wantOK                    bool
+		name, action, mode, stderr, state string
+		queryErr                          error
+		wantOK                            bool
+		wantErr                           string
 	}{
 		{name: "worker started", action: "start", mode: "success", state: "active", wantOK: true},
 		{name: "worker restarted", action: "restart", mode: "success", state: "active", wantOK: true},
@@ -40,7 +49,9 @@ func TestServiceControlExecutionAndPostcondition(t *testing.T) {
 		{name: "failed unit", action: "restart", mode: "success", state: "failed"},
 		{name: "still activating", action: "start", mode: "success", state: "activating"},
 		{name: "command failure", action: "restart", mode: "fail"},
+		{name: "command failure with stderr", action: "restart", mode: "fail", stderr: "Job for tor@default.service failed.\nSee systemctl status.\n", wantErr: "Job for tor@default.service failed. See systemctl status."},
 		{name: "command timeout", action: "restart", mode: "block"},
+		{name: "command timeout with stderr", action: "restart", mode: "block", stderr: "Waiting for bus\n", wantErr: "Waiting for bus"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request, err := servicecontrol.New("tor", tc.action)
@@ -59,7 +70,7 @@ func TestServiceControlExecutionAndPostcondition(t *testing.T) {
 						t.Fatalf("wrong command: %s %v", name, args)
 					}
 					child = exec.CommandContext(ctx, os.Args[0], "-test.run=^TestServiceControlProcess$")
-					child.Env = append(os.Environ(), "VPN_SERVICE_CONTROL_TEST="+tc.mode)
+					child.Env = append(os.Environ(), "VPN_SERVICE_CONTROL_TEST="+tc.mode, "VPN_SERVICE_CONTROL_STDERR="+tc.stderr)
 					return child
 				}, func(_ context.Context, unit string) (string, error) {
 					queries++
@@ -83,6 +94,9 @@ func TestServiceControlExecutionAndPostcondition(t *testing.T) {
 			}
 			if tc.mode == "block" && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("timeout: %v", err)
+			}
+			if tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %q, want substring %q", err.Error(), tc.wantErr)
 			}
 		})
 	}

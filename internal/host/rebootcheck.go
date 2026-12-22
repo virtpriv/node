@@ -38,14 +38,17 @@ func productionRebootHost() rebootHost {
 // compareDebianVersions asks dpkg whether "a op b" holds. dpkg exits 0 when
 // it does and 1 when it does not.
 func compareDebianVersions(a, op, b string) (bool, error) {
-	err := exec.Command("dpkg", "--compare-versions", a, op, b).Run()
+	cmd := exec.Command("dpkg", "--compare-versions", a, op, b)
+	var stderr system.StderrBuffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
 	if err == nil {
 		return true, nil
 	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
 		return false, nil
 	}
-	return false, fmt.Errorf("dpkg --compare-versions %s %s %s: %w", a, op, b, err)
+	return false, fmt.Errorf("dpkg --compare-versions %s %s %s: %w", a, op, b, system.CommandError(err, stderr.Bytes()))
 }
 
 func (h rebootHost) path(p string) string { return filepath.Join(h.root, p) }
