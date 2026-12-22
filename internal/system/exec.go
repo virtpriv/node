@@ -3,9 +3,11 @@
 package system
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +19,73 @@ import (
 
 	"github.com/virtpriv/node/internal/logger"
 )
+
+// maxCapturedStderr caps diagnostic stderr retained for command errors so a
+// noisy subprocess cannot grow memory without bound. Excess bytes are
+// discarded rather than failing writes, so a succeeding command that writes
+// warnings to stderr is never broken by SIGPIPE.
+const maxCapturedStderr = 8 << 10
+
+// StderrBuffer retains up to maxCapturedStderr bytes written to it and
+// discards any further bytes without returning an error.
+type StderrBuffer struct {
+	buf bytes.Buffer
+}
+
+func (b *StderrBuffer) Write(p []byte) (int, error) {
+	if remain := maxCapturedStderr - b.buf.Len(); remain > 0 {
+		b.buf.Write(p[:min(len(p), remain)])
+	}
+	return len(p), nil
+}
+
+// Bytes returns the retained stderr bytes.
+func (b *StderrBuffer) Bytes() []byte {
+	return b.buf.Bytes()
+}
+
+// CommandError attaches captured stderr to a failed command error while
+// preserving error unwrapping (%w). When stderr is empty and err wraps an
+// *exec.ExitError with Stderr (as cmd.Output populates), that stderr is used.
+// Runs of whitespace are collapsed so multi-line tool diagnostics fit cleanly
+// in single-line errors and logs.
+func CommandError(err error, stderr []byte) error {
+	if err == nil {
+		return nil
+	}
+	msg := collapseWhitespace(string(stderr))
+	if msg == "" {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			msg = collapseWhitespace(string(exitErr.Stderr))
+		}
+	}
+	if msg == "" {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, msg)
+}
+
+// CommandContextError is CommandError for commands run with a context. When
+// ctx has ended (for example on timeout), ctx.Err() becomes the wrapped error
+// while preserving any stderr captured before termination.
+func CommandContextError(ctx context.Context, err error, stderr []byte) error {
+	if err == nil {
+		return nil
+	}
+	if len(stderr) == 0 {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			stderr = exitErr.Stderr
+		}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return CommandError(err, stderr)
+}
+
+func collapseWhitespace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
 
 // Run executes a command and returns an error with output on failure.
 func Run(name string, args ...string) error {
@@ -63,13 +132,14 @@ func RunRootCLocale(name string, args ...string) error {
 	return run([]string{"LC_ALL=C"}, name, args...)
 }
 
-// RunOutput returns trimmed stdout on success and discards output on error.
+// RunOutput returns trimmed stdout on success and discards stdout on error,
+// attaching any captured stderr to the returned error.
 func RunOutput(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	cmd.Stderr = nil
 	output, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), CommandError(err, nil))
 	}
 	return strings.TrimSpace(string(output)), nil
 }
@@ -80,11 +150,12 @@ func RunOutput(name string, args ...string) (string, error) {
 const commandWaitDelay = 2 * time.Second
 
 // RunOutputWithTimeout returns trimmed stdout on success using its own timeout.
-// It does not accept a caller context. Output is discarded on error.
-// Expiry kills the command. A child process that still holds the output then
-// delays the return by at most commandWaitDelay. A command that exits but
-// leaves a child holding its output or error stream for longer than that
-// fails, and its output is discarded.
+// It does not accept a caller context. Stdout is discarded on error, while any
+// captured stderr is attached to the returned error. Expiry kills the command.
+// A child process that still holds the output then delays the return by at
+// most commandWaitDelay. A command that exits but leaves a child holding its
+// output or error stream for longer than that fails, and its output is
+// discarded.
 func RunOutputWithTimeout(timeout time.Duration, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -93,7 +164,7 @@ func RunOutputWithTimeout(timeout time.Duration, name string, args ...string) (s
 	cmd.WaitDelay = commandWaitDelay
 	output, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), CommandContextError(ctx, err, nil))
 	}
 	return strings.TrimSpace(string(output)), nil
 }

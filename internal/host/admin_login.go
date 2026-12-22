@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/virtpriv/node/internal/paths"
+	"github.com/virtpriv/node/internal/system"
 )
 
 // AdminLoginObserved checks the first-login contract: any accepted SSH
@@ -31,13 +32,12 @@ func observeAdminLogin(timeout time.Duration, since time.Time, command func(cont
 	// failures. An empty successful stream means pending, a failed read is unknown.
 	cmd := command(ctx, "/usr/bin/journalctl", "-u", "ssh", fmt.Sprintf("--since=@%d", since.Unix()), "--no-pager", "-o", "cat", "--quiet")
 	journal := &loginEvidenceWriter{}
+	var stderr system.StderrBuffer
 	cmd.Stdout = journal
+	cmd.Stderr = &stderr
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		return false, fmt.Errorf("read SSH login evidence: %w", err)
+		return false, fmt.Errorf("read SSH login evidence: %w", system.CommandContextError(ctx, err, stderr.Bytes()))
 	}
 	return journal.found || journalShowsAdminLogin(string(journal.line)), nil
 }

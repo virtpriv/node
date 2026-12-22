@@ -212,7 +212,7 @@ func checkArchitecture(arch string) error {
 func checkDebianArchitecture() error {
 	out, err := exec.Command("dpkg", "--print-architecture").Output()
 	if err != nil {
-		return fmt.Errorf("cannot determine Debian architecture: %w", err)
+		return fmt.Errorf("cannot determine Debian architecture: %w", system.CommandError(err, nil))
 	}
 	return checkArchitecture(strings.TrimSpace(string(out)))
 }
@@ -477,7 +477,7 @@ func runAptCachePolicy(
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("apt-cache policy %s: %w", pkg, err)
+		return "", fmt.Errorf("apt-cache policy %s: %w", pkg, system.CommandContextError(ctx, err, nil))
 	}
 	return string(out), nil
 }

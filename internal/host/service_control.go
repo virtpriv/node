@@ -32,12 +32,12 @@ func controlService(request servicecontrol.Request, timeout time.Duration,
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := command(ctx, "systemctl", request.Action(), request.Unit())
+	var stderr system.StderrBuffer
+	cmd.Stderr = &stderr
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		return servicecontrol.Completion{}, fmt.Errorf("%s %s was not confirmed: %w", request.Action(), request.Unit(), err)
+		return servicecontrol.Completion{}, fmt.Errorf("%s %s was not confirmed: %w",
+			request.Action(), request.Unit(), system.CommandContextError(ctx, err, stderr.Bytes()))
 	}
 	activeState, err := state(ctx, request.Unit())
 	if err != nil {

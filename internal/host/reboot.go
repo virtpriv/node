@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"time"
+
+	"github.com/virtpriv/node/internal/system"
 )
 
 // RequestReboot asks systemd to enqueue a reboot, independently of the terminal.
@@ -24,12 +26,11 @@ func requestReboot(timeout time.Duration, command func(context.Context, string, 
 	// systemctl reboot returns after enqueueing. Killing this observer cannot
 	// roll back a job already accepted by systemd.
 	cmd := command(ctx, "systemctl", "reboot")
+	var stderr system.StderrBuffer
+	cmd.Stderr = &stderr
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		return fmt.Errorf("reboot request was not confirmed: %w", err)
+		return fmt.Errorf("reboot request was not confirmed: %w", system.CommandContextError(ctx, err, stderr.Bytes()))
 	}
 	return nil
 }
