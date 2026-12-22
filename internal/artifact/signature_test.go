@@ -1,12 +1,15 @@
 package artifact
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/virtpriv/node/internal/logger"
 )
 
 // ── Test helpers ────────────────────────────────────────
@@ -236,6 +239,10 @@ func TestVerifySignature(t *testing.T) {
 
 	// ── Case 2: Tampered file → BADSIG → reject ────────
 	t.Run("tampered_file_badsig", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prev := logger.SetOutput(&logBuf)
+		defer logger.SetOutput(prev)
+
 		pinned := map[string]bool{fpAlpha: true}
 		result, err := VerifySignature(
 			[]string{keyAlpha}, sigAlpha, tamperedFile, pinned)
@@ -245,6 +252,16 @@ func TestVerifySignature(t *testing.T) {
 		}
 		if !bad {
 			t.Fatal("expected BADSIG for tampered file")
+		}
+		logged := logBuf.String()
+		if !strings.Contains(logged, "] [verify] BADSIG: ") {
+			t.Fatalf("expected BADSIG log line, got %q", logged)
+		}
+		if strings.Contains(logged, "[GNUPG:]") {
+			t.Fatalf("BADSIG log must not include raw GPG prefix: %q", logged)
+		}
+		if strings.Contains(logged, "Alpha") {
+			t.Fatalf("BADSIG log must not include key UID: %q", logged)
 		}
 	})
 
@@ -333,4 +350,42 @@ func TestVerifySignature(t *testing.T) {
 				distinct)
 		}
 	})
+}
+
+func TestReadStatusBADSIGOmitsUID(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   string
+	}{
+		{
+			name:   "keyid and uid",
+			status: "[GNUPG:] BADSIG 1234567890ABCDEF Alice Example <alice@example.invalid>\n",
+			want:   "BADSIG: 1234567890ABCDEF",
+		},
+		{
+			name:   "no keyid",
+			status: "[GNUPG:] BADSIG\n",
+			want:   "BADSIG",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logBuf bytes.Buffer
+			prev := logger.SetOutput(&logBuf)
+			defer logger.SetOutput(prev)
+
+			res := readStatus(tc.status, map[string]bool{}, map[string]bool{})
+			if !res.Bad {
+				t.Fatal("expected res.Bad = true")
+			}
+			line := strings.TrimSuffix(logBuf.String(), "\n")
+			_, got, ok := strings.Cut(line, "] [verify] ")
+			if !ok {
+				t.Fatalf("unexpected log format: %q", logBuf.String())
+			}
+			if got != tc.want {
+				t.Fatalf("logged %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

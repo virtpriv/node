@@ -145,11 +145,31 @@ func TestReleaseRefusesInvalidPlanOrCompilerBeforeBuilding(t *testing.T) {
 	}
 }
 
+func TestReleaseSignRefusesMissingRepositoryKeyBeforeBuilding(t *testing.T) {
+	dir := releaseFixture(t, "0.7.1")
+	if err := os.Remove(releaseKeyFile); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-q", "-m", "remove key"}} {
+		git := exec.Command("git", append([]string{"-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"}, args...)...)
+		if out, err := git.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := run([]string{"-sign", "0.7.1"}); err == nil || !strings.Contains(err.Error(), releaseKeyFile) {
+		t.Fatalf("wrong refusal for missing %s: %v", releaseKeyFile, err)
+	}
+	if trace, err := os.ReadFile(filepath.Join(dir, "trace")); !os.IsNotExist(err) {
+		t.Fatalf("built before checking %s: %q, %v", releaseKeyFile, trace, err)
+	}
+	assertNoRelease(t, dir, "0.7.1")
+}
+
 func TestReleaseFailureDoesNotLeavePublishableOutput(t *testing.T) {
 	for failure, boundary := range map[string]string{
 		"build":     "build",
 		"sign":      "sign",
-		"export":    "export",
+		"key":       "import",
 		"untrusted": "verify",
 		"badsig":    "verify",
 	} {
@@ -245,12 +265,19 @@ func assertNoRelease(t *testing.T, dir, version string) {
 func releaseFixture(t *testing.T, version string) string {
 	t.Helper()
 	mod := readFile(t, filepath.Join("..", "..", "go.mod"))
+	key := readFile(t, filepath.Join("..", "..", "keys", "ripsline.asc"))
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
 	if err := os.WriteFile("go.mod", mod, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir("keys", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(releaseKeyFile, key, 0600); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "bin")
@@ -303,7 +330,6 @@ while [ "$#" -gt 0 ]; do
         --armor) armor=1 ;;
         --batch) ;;
         --detach-sign) mode=sign ;;
-        --export) mode=export ;;
         --import) mode=import ;;
         --verify) mode=verify ;;
         --list-keys) mode=list ;;
@@ -321,16 +347,13 @@ case "$mode" in
         cp "$first" "$output"
         test "${RELEASE_TEST_FAILURE:-}" != sign
         ;;
-    export)
-        test "$first" = "$RELEASE_TEST_SIGNER"; test -n "$output"
-        echo export >> "$RELEASE_TEST_TRACE"
-        test "${RELEASE_TEST_FAILURE:-}" != export
-        printf 'public key fixture\n' > "$output"
-        ;;
     list) test -d "$homedir" ;;
     import)
-        test -d "$homedir"; test -f "$first"
+        test -d "$homedir"; test "$statusfd" = 1; test -f "$first"; test "$first" = keys/ripsline.asc
         echo import >> "$RELEASE_TEST_TRACE"
+        if [ "${RELEASE_TEST_FAILURE:-}" != key ]; then
+            printf '[GNUPG:] IMPORT_OK 1 %s\n' "$RELEASE_TEST_SIGNER"
+        fi
         ;;
     verify)
         test -d "$homedir"; test "$statusfd" = 1

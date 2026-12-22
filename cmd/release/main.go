@@ -25,6 +25,8 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
+var releaseKeyFile = filepath.Join("keys", "ripsline.asc")
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "release:", err)
@@ -82,6 +84,13 @@ func run(args []string) error {
 		if _, err := exec.LookPath("gpg"); err != nil {
 			return err
 		}
+		info, err := os.Stat(releaseKeyFile)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s must be a regular file", releaseKeyFile)
+		}
 	}
 	if err := os.MkdirAll("release", 0755); err != nil {
 		return err
@@ -125,7 +134,7 @@ func run(args []string) error {
 		return err
 	}
 	if sign {
-		if err := signChecksums(sums, filepath.Join(out, assets.Signature), work); err != nil {
+		if err := signChecksums(sums, filepath.Join(out, assets.Signature)); err != nil {
 			return err
 		}
 	}
@@ -268,23 +277,21 @@ func writeArchive(path, binary string, plan []byte) (sum []byte, err error) {
 	return nil, nil
 }
 
-func signChecksums(sums, sig, work string) error {
+func signChecksums(sums, sig string) error {
 	cmd := exec.Command("gpg", "--local-user", release.SigningFingerprint, "--armor", "--detach-sign", "--output", sig, sums)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("sign checksums: %w", err)
 	}
-	// Reuse the updater's isolated verification policy, including signing
-	// subkeys. Only the public key leaves the maintainer's local GPG keyring.
-	key := filepath.Join(work, "release-key.asc")
-	cmd = exec.Command("gpg", "--batch", "--output", key, "--export", release.SigningFingerprint)
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("export release public key: %w", err)
-	}
-	result, err := artifact.VerifySignature([]string{key}, sig, sums, map[string]bool{release.SigningFingerprint: true})
+	// Reuse the updater's isolated verification policy against the repository's
+	// public key file, so signing proves keys/ripsline.asc verifies the
+	// signature as installed nodes will.
+	result, err := artifact.VerifySignature([]string{releaseKeyFile}, sig, sums, map[string]bool{release.SigningFingerprint: true})
 	if err != nil {
 		return err
+	}
+	if !result.Imported[releaseKeyFile] {
+		return fmt.Errorf("%s does not hold the pinned release signing key", releaseKeyFile)
 	}
 	if len(result.Revoked) > 0 {
 		return errors.New("the release signing key, or the subkey that signed, is revoked")
