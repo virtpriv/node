@@ -295,7 +295,11 @@ func readStatus(status string, pinnedFPs, revokedKeys map[string]bool) Result {
 		case "BADSIG":
 			standing = unknown
 			result.Bad = true
-			logger.Verify("BADSIG: %s", strings.Join(fields, " "))
+			if len(fields) >= 3 {
+				logger.Verify("BADSIG: %s", fields[2])
+			} else {
+				logger.Verify("BADSIG")
+			}
 		case "VALIDSIG":
 			// VALIDSIG <signing key> ... <primary key>, twelve fields in all.
 			// Pins are primary fingerprints, also when a subkey signed.

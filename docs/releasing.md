@@ -54,12 +54,13 @@ a managed plan.
 
 With `-sign` the command signs the manifest with the release key in your local
 GPG keyring, which can prompt through your normal GPG setup, then checks the
-signature with an isolated keyring and the updater's pinned signer policy. It
-writes `vpn-VERSION-x86_64.tar.gz`, its manifest `vpn-VERSION-manifest.txt`
-and, with `-sign`, the signature `vpn-VERSION-manifest.txt.asc` to
-`release/VERSION/`, refusing an existing version directory. An ordinary failure
-removes only the new incomplete directory. After a forced termination, inspect
-any leftover directory before removing it and retrying.
+signature against `keys/ripsline.asc` in the checkout using an isolated keyring
+and the updater's pinned signer policy. It writes `vpn-VERSION-x86_64.tar.gz`,
+its manifest `vpn-VERSION-manifest.txt` and, with `-sign`, the signature
+`vpn-VERSION-manifest.txt.asc` to `release/VERSION/`, refusing an existing
+version directory. An ordinary failure removes only the new incomplete
+directory. After a forced termination, inspect any leftover directory before
+removing it and retrying.
 
 The base requires a fresh installation. This protocol does not provide an
 upgrade from v0.6.x, from a Bitcoin and Lightning node or from an unmarked
