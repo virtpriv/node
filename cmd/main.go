@@ -55,9 +55,17 @@ func main() {
 		}
 	case cmdInstall:
 		if err := installer.RunInstall(opts, installui.Run); err != nil {
-			// A paused install is not a failure, but it is not finished
-			// either, so the exit status stays 1.
+			// A detached install is not a failure, but it is not finished
+			// yet, so the exit status stays 1.
 			installer.PrintStop(err)
+			os.Exit(1)
+		}
+	case cmdInstallWorker:
+		// Background install worker, started by systemd-run as
+		// vpn-install.service. It checks root itself and is not meant to
+		// be started by hand.
+		if err := installer.RunInstallWorker(); err != nil {
+			fmt.Fprintf(os.Stderr, "vpn install-worker: %v\n", err)
 			os.Exit(1)
 		}
 	case cmdVPND:
@@ -180,6 +188,7 @@ type command int
 const (
 	cmdConsole command = iota
 	cmdInstall
+	cmdInstallWorker
 	cmdVPND
 	cmdRunJob
 	cmdRebootCheck
@@ -210,6 +219,12 @@ func parseArgs(
 		return cmdUpdateWorker, opts, nil
 	case "install":
 		return parseInstall(args[1:])
+	case "install-worker":
+		if len(args) > 1 {
+			return 0, opts, fmt.Errorf(
+				"install-worker takes no arguments")
+		}
+		return cmdInstallWorker, opts, nil
 	case "vpnd":
 		if len(args) > 1 {
 			return 0, opts, fmt.Errorf(
@@ -250,16 +265,24 @@ func parseInstall(args []string) (command, installer.InstallOptions, error) {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.BoolVar(&opts.Unattended, "unattended", false, "")
+	fs.StringVar(&opts.PasswordFile, "password-file", "", "")
 	// Go names an unknown option with one dash, whatever was typed, so
 	// vpn names it the way the owner typed it.
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--" || len(arg) < 2 || arg[0] != '-' {
 			break
 		}
-		typed, _, _ := strings.Cut(arg, "=")
+		typed, _, hasVal := strings.Cut(arg, "=")
 		name := strings.TrimLeft(typed, "-")
-		if fs.Lookup(name) == nil && name != "h" && name != "help" {
+		f := fs.Lookup(name)
+		if f == nil && name != "h" && name != "help" {
 			return 0, opts, fmt.Errorf("install: unknown option %s", typed)
+		}
+		if f != nil && !hasVal {
+			if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+				i++
+			}
 		}
 	}
 	if err := fs.Parse(args); err != nil {
@@ -271,20 +294,31 @@ func parseInstall(args []string) (command, installer.InstallOptions, error) {
 	if fs.NArg() > 0 {
 		return 0, opts, fmt.Errorf("install: unexpected %q", fs.Arg(0))
 	}
+	passwordFileSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "password-file" {
+			passwordFileSet = true
+		}
+	})
+	if passwordFileSet && !opts.Unattended {
+		return 0, opts, errors.New("install: --password-file requires --unattended")
+	}
 	return cmdInstall, opts, nil
 }
 
 // usage lists what an owner runs. The commands that systemd or apt start
-// (vpnd, run-job, reboot-check, update-launch and update-worker) are left
-// out.
+// (install-worker, vpnd, run-job, reboot-check, update-launch and
+// update-worker) are left out.
 func usage() string {
 	return `Virtual Private Node
 
 Usage:
   vpn                open your node (run as the ` + paths.AdminUser + ` user)
-  sudo vpn install   install, or continue an install that stopped
-      --unattended   install without screens and print a generated
-                     login password once
+  sudo vpn install   install, re-attach to a running install, or continue one
+                     that stopped
+      --unattended   install without screens
+      --password-file <path|->
+                     owner login password for --unattended (- reads stdin)
   vpn version        print the version
   vpn help           show this help
 `

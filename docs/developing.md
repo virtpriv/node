@@ -7,28 +7,41 @@ the owner guides, where an owner guide says only what to do. Releases and manage
 
 ## Installer
 
-The installer takes a transient whole-run lock, checks the environment, and
-refuses with a full report before starting durable installation work if the
-machine is not one it can trust. It then asks for the owner account's password,
-sets up the machine in 16 steps, with every package after the Tor check coming
-through Tor, and then shows how to log in as `vpn` over SSH, where the TUI
-opens.
+The installer checks the lifecycle state and environment first, refusing with a
+full report before starting durable installation work if the machine is not one
+it can trust. For an interactive install it asks for the owner account's
+password; for `--unattended` it reads the password up front from
+`--password-file <path|->` whenever `identity.access` is not yet recorded and
+validates it before launching the worker. It then sets up the machine in 16
+steps, with every package after the Tor check coming through Tor, and shows how
+to log in as `vpn` over SSH, where the TUI opens.
 
-During interactive installation, Ctrl+C asks for a pause. A step that is
-waiting, for Tor or for Debian's own update, stops waiting at once. A command
-that is running, such as apt, is never interrupted. The pause then comes when
-the step ends, or, in the two steps that run more than one apt command, before
-the next one. A step that was paused part way is not recorded, so the next run
-does it again.
-Keep the terminal open while it pauses. The installer keeps its lock until
-that work settles, and changes are not undone. If the last step finishes, the
-installer still publishes completion. Forced process death can leave
-unrecorded work that a later run must repeat.
+Installation steps run inside a transient background systemd service
+(`vpn-install.service`, executing `vpn install-worker` via `systemd-run`) rather
+than inside the caller's SSH session. The worker holds the transient whole-run
+lock (`/run/vpn/install.lock`), listens on the root-only Unix control socket
+(`/run/vpn/install.sock`, verified with `SO_PEERCRED` UID 0), and mirrors
+non-secret step progress atomically to `/run/vpn/install-status.json`. The
+owner's password is sent only in memory over the Unix socket and is never passed
+in command-line arguments, environment variables, logs, or status files.
 
-If a step fails or installation stops, inspect the reported result before
-running it again. When the installer can prove that it is resuming the same
-recognizable fresh-install lifecycle, it continues from the incomplete work. A
-completed base installation reports already installed and stops.
+Because the worker runs under systemd, an SSH disconnect or pressing `Ctrl+C`
+during installation detaches the terminal cleanly while installation continues
+in the background. Running `sudo vpn install` (interactive or `--unattended`)
+while `vpn-install.service` is active automatically re-attaches as an observer
+and replays current step progress and live updates.
+
+The worker recovers top-level panics so any unexpected crash logs the panic
+value and stack trace to `/var/log/vpn.log`, records failure in
+`/run/vpn/install-status.json`, notifies attached observers, and writes a clean
+terminal `install FAILED:` log line before exiting.
+
+If a step fails, inspect the reported result before running the installer again.
+When the installer can prove that it is resuming the same recognizable
+fresh-install lifecycle, it continues from the incomplete work. A completed base
+installation reports already installed and stops. Legacy
+`/var/lib/vpn/private/password-pending` markers from earlier interrupted
+unattended installs are refused fail-closed.
 
 A failed step shows one plain sentence where the installer has one. The failing
 program's own words are in `/var/log/vpn.log`, in the lines marked "cause:"
@@ -202,13 +215,14 @@ vpn's own files.
 | /var/lib/vpn-install-bootstrap-service-layout-2 | Short-lived root-only indication while initial lifecycle authority is published |
 | /var/lib/vpn/private/layout-version | Root-only supported-layout generation record |
 | /var/lib/vpn/private/install-state.json | Root-only bounded base-install progress and completion ledger |
-| /var/lib/vpn/private/password-pending | Root-only interrupted unattended-password delivery marker, present only while needed |
 | /var/lib/vpn/private/firewall-rules | Root-only copy of the firewall's rules as the install set them, to compare with |
 | /var/lib/vpn/private/monero-rpc-onion.key and monero-rpc-onion.id | Root-only Ed25519 v3 hidden service key and service ID for Monero remote wallet RPC (Monero add-on) |
 | /var/lib/vpn/private/jobs/ | Root-only records of the vpn API's jobs |
 | /var/lib/vpn/private/updates/ | Root-only managed update jobs and their records |
 | /var/lib/vpn/state/ | Staging board (`root:vpn` mode 0750) carrying deliberately staged facts (`monero-rpc-pass`, `monero-rpc-onion`, mode 0640) for the TUI |
-| /run/vpn/install.lock | Stable root-only runtime lock for one active base installer |
+| /run/vpn/install.lock | Stable root-only runtime lock held by `vpn-install.service` for one active base installer |
+| /run/vpn/install.sock | Root-only Unix control socket (`0600`, `SO_PEERCRED` UID 0) for starting and observing `vpn-install.service` |
+| /run/vpn/install-status.json | Root-only non-secret step progress snapshot written atomically by `vpn-install.service` |
 | /run/vpnd.sock | vpnd's socket, root:vpn mode 0660, made by systemd from vpnd.socket |
 | /run/vpn/operations.lock | Root-only lock for accepting one change at a time, held by a Node Update while it runs |
 | /run/vpn/update-allow-monero | Short-lived root-only permit created only while a Node Update starts `monerod.service`, removed immediately afterwards and cleared by reboot |

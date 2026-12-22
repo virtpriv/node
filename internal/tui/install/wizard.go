@@ -72,7 +72,7 @@ type wizardProgressMsg struct {
 }
 type installSession interface {
 	Start(installer.InteractiveInput) error
-	Stop()
+	Detach()
 	Events() <-chan installer.InstallEvent
 	Doing() (step int, text string)
 }
@@ -83,7 +83,6 @@ type wizardModel struct {
 	input       installer.InteractiveInput
 	steps       []installer.InstallStepView
 	completeErr string
-	stopping    bool
 	failed      bool
 	// starting is set from Enter on Start install until the start answers.
 	// The dialog stays on screen, so a refused start shows its error at once.
@@ -129,15 +128,35 @@ type wizardModel struct {
 }
 
 func newWizardModel(info installer.InstallView, session installSession, login func() (bool, error)) wizardModel {
-	m := wizardModel{info: info, session: session, steps: info.Steps, login: login, rootLoginOff: info.RootLoginOff,
-		times: make([]steplist.Step, len(info.Steps))}
+	steps := append([]installer.InstallStepView(nil), info.Steps...)
+	times := make([]steplist.Step, len(steps))
+	for i, s := range steps {
+		times[i].Started = s.StartedAt
+		times[i].Ended = s.EndedAt
+	}
+	m := wizardModel{
+		info:         info,
+		session:      session,
+		steps:        steps,
+		login:        login,
+		rootLoginOff: info.RootLoginOff,
+		times:        times,
+	}
 	m.pwInput = newWizardPasswordInput("Password")
 	m.pwConfirm = newWizardPasswordInput("Confirm password")
 	m.spin = steplist.NewSpinner()
 	m.bar = progress.New(progress.WithColors(theme.ColorPrimary), progress.WithFillCharacters('━', '━'),
 		progress.WithoutPercentage(), progress.WithSpringOptions(6, 1))
 	m.bar.EmptyColor = theme.ColorFaint
-	if m.info.NeedIdentity {
+	if info.Attached {
+		m.phase = wzSteps
+		m.started = info.StartedAt
+		if m.started.IsZero() {
+			m.started = time.Now()
+		}
+		m.doingStep = info.DoingStep
+		m.doing = info.DoingText
+	} else if m.info.NeedIdentity {
 		m.enterPasswordScreen()
 	} else {
 		m.phase = wzSteps
@@ -190,6 +209,19 @@ func passwordField(in textinput.Model, focused bool) string {
 }
 
 func (m wizardModel) Init() tea.Cmd {
+	if m.info.Attached {
+		cmds := []tea.Cmd{m.waitProgress()}
+		for _, s := range m.steps {
+			if s.Status == installer.StepRunning {
+				cmds = append(cmds, m.spin.Set(true))
+				break
+			}
+		}
+		if done := m.stepsDone(); done > 0 {
+			cmds = append(cmds, m.bar.SetPercent(float64(done)/float64(max(1, len(m.steps)))))
+		}
+		return tea.Batch(cmds...)
+	}
 	if m.phase == wzSteps {
 		return m.startSteps()
 	}
@@ -295,9 +327,6 @@ func (m wizardModel) Update(
 		}
 		m.starting = false
 		if msg.err != nil {
-			if m.stopping {
-				return m, tea.Quit
-			}
 			// Only the password screen offers a retry. Without one, the done
 			// screen reports the error.
 			if !m.info.NeedIdentity {
@@ -338,9 +367,7 @@ func (m wizardModel) Update(
 		}
 		if msg.String() == "ctrl+c" {
 			if m.phase == wzSteps {
-				m.stopping = true
-				m.session.Stop()
-				return m, nil
+				m.session.Detach()
 			}
 			return m, tea.Quit
 		}
@@ -533,12 +560,6 @@ func (m wizardModel) updateSteps(msg wizardProgressMsg) (tea.Model, tea.Cmd) {
 		m.failed = e.Result.Outcome == installer.RunFailed
 		if e.CompletionErr != nil {
 			m.completeErr = e.CompletionErr.Error()
-		}
-		// A pause asked for during the last step has nothing left to
-		// pause, so a complete install still goes on to the connect dialog.
-		complete := e.Result.Outcome == installer.RunComplete && m.completeErr == ""
-		if e.Result.Outcome == installer.RunInterrupted || (m.stopping && !complete) {
-			return m, tea.Quit
 		}
 		m.finished = time.Now()
 		m.spin.Set(false)
@@ -795,10 +816,7 @@ func (m wizardModel) helpLine() string {
 		}
 		return theme.HelpLine(theme.FrameWidth, theme.KeyUp+theme.KeyDown, "fields", theme.KeyLeft+theme.KeyRight, "buttons", theme.KeyEnter, "select", theme.KeyCtrlC, "quit")
 	case wzSteps:
-		if m.stopping {
-			return theme.HelpDesc.Render("Pausing as soon as it is safe. Keep this terminal open.")
-		}
-		return theme.HelpLine(theme.FrameWidth, theme.KeyCtrlC, "pause install")
+		return theme.HelpLine(theme.FrameWidth, theme.KeyCtrlC, "detach (install continues)")
 	case wzDone:
 		return theme.HelpLine(theme.FrameWidth, theme.KeyCtrlC, "quit")
 	case wzConnect:
@@ -864,7 +882,8 @@ func (m wizardModel) View() tea.View {
 	return v
 }
 
-// Run presents a session. The installer keeps the execution and the lock.
+// Run presents a session. The background install service keeps execution and
+// the run lock even if this terminal disconnects or detaches.
 func Run(info installer.InstallView, session *installer.InstallSession) error {
 	// Root installation uses the built-in theme, not user-owned preferences.
 	theme.Init(true)

@@ -234,11 +234,11 @@ func TestRootLifecycleCompletedWithPasswordPendingRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.fs.passwordMarker,
-		[]byte(passwordPendingNote), 0o600); err != nil {
+		[]byte("legacy marker\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.classify(); err == nil ||
-		!strings.Contains(err.Error(), "conflicts") {
+		!strings.Contains(err.Error(), "legacy password-pending marker") {
 		t.Fatalf("completed/pending contradiction accepted: %v", err)
 	}
 }
@@ -593,7 +593,7 @@ func TestRootLifecycleUnsafeAndMalformedStateRefuses(t *testing.T) {
 		}},
 		{"password marker mode", func(t *testing.T, f *lifecycleFixture) {
 			if err := os.WriteFile(f.fs.passwordMarker,
-				[]byte(passwordPendingNote), 0o644); err != nil {
+				[]byte("legacy marker\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}},

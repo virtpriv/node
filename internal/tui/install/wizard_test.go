@@ -21,10 +21,10 @@ func TestMain(m *testing.M) {
 }
 
 type fakeSession struct {
-	input         installer.InteractiveInput
-	starts, stops int
-	err           error
-	events        chan installer.InstallEvent
+	input            installer.InteractiveInput
+	starts, detaches int
+	err              error
+	events           chan installer.InstallEvent
 }
 
 func (s *fakeSession) Start(in installer.InteractiveInput) error {
@@ -32,7 +32,7 @@ func (s *fakeSession) Start(in installer.InteractiveInput) error {
 	s.input = in
 	return s.err
 }
-func (s *fakeSession) Stop()                                 { s.stops++ }
+func (s *fakeSession) Detach()                               { s.detaches++ }
 func (s *fakeSession) Events() <-chan installer.InstallEvent { return s.events }
 func (s *fakeSession) Doing() (int, string)                  { return 0, "" }
 
@@ -257,7 +257,7 @@ func TestWizardPasswordMinimumMismatchAndRecovery(t *testing.T) {
 	}
 }
 
-func TestWizardStopWaitsForEngineResult(t *testing.T) {
+func TestWizardCtrlCDetachesImmediatelyDuringSteps(t *testing.T) {
 	m, session := wizardFixture(t)
 	m.phase = wzSteps
 	pw, _ := loginpassword.New("abcdefghijklmnop")
@@ -267,25 +267,55 @@ func TestWizardStopWaitsForEngineResult(t *testing.T) {
 	if wait == nil || session.starts != 1 {
 		t.Fatal("missing observer")
 	}
-	m, cmd := updateWizard(t, m, ctrlC())
-	if cmd != nil || !m.stopping || session.stops != 1 || m.phase != wzSteps {
-		t.Fatal("Ctrl+C exited without waiting for the engine")
+	_, cmd := updateWizard(t, m, ctrlC())
+	if session.detaches != 1 {
+		t.Fatalf("detaches = %d, want 1", session.detaches)
 	}
-	for _, msg := range []tea.Msg{enter(), ctrlC()} {
-		m, cmd = updateWizard(t, m, msg)
-		if cmd != nil || session.starts != 1 {
-			t.Fatal("stopping restarted or abandoned work")
-		}
-	}
-	event := installer.InstallEvent{Index: 0, Status: installer.StepDone}
-	session.events <- event
-	m, wait = updateWizard(t, m, take[wizardProgressMsg](t, wait))
-	if m.steps[0].Status != installer.StepDone || wait == nil {
-		t.Fatal("admitted step result lost")
-	}
-	session.events <- installer.InstallEvent{Final: true, Result: installer.RunResult{Outcome: installer.RunInterrupted}}
-	m, cmd = updateWizard(t, m, take[wizardProgressMsg](t, wait))
 	assertQuit(t, cmd)
+}
+
+func TestWizardAttachedStartsInStepsWithSnapshotState(t *testing.T) {
+	session := &fakeSession{events: make(chan installer.InstallEvent, 10)}
+	startedAt := time.Now().Add(-2 * time.Minute)
+	step1End := startedAt.Add(30 * time.Second)
+	info := installer.InstallView{
+		Attached:  true,
+		StartedAt: startedAt,
+		DoingStep: 1,
+		DoingText: "Downloading packages",
+		Steps: []installer.InstallStepView{
+			{Name: "First", Status: installer.StepDone, StartedAt: startedAt, EndedAt: step1End},
+			{Name: "Second", Status: installer.StepRunning, StartedAt: step1End},
+		},
+	}
+	login := &loginStub{}
+	m := newWizardModel(info, session, login.check)
+	if m.phase != wzSteps {
+		t.Fatalf("attached wizard phase = %v, want wzSteps", m.phase)
+	}
+	if !m.started.Equal(startedAt) || m.doingStep != 1 || m.doing != "Downloading packages" {
+		t.Fatalf("attached snapshot state not preserved: started=%v doing=(%d,%q)", m.started, m.doingStep, m.doing)
+	}
+	initCmd := m.Init()
+	if initCmd == nil {
+		t.Fatal("attached wizard Init returned nil")
+	}
+	if session.starts != 0 {
+		t.Fatal("attached wizard called Start instead of observing")
+	}
+	session.events <- installer.InstallEvent{Index: 1, Status: installer.StepDone}
+	m, wait := updateWizard(t, m, take[wizardProgressMsg](t, initCmd))
+	if m.steps[1].Status != installer.StepDone || wait == nil {
+		t.Fatal("attached wizard missed live step update")
+	}
+	session.events <- installer.InstallEvent{
+		Final:  true,
+		Result: installer.RunResult{Outcome: installer.RunComplete, Total: 2},
+	}
+	m, cmd := updateWizard(t, m, take[wizardProgressMsg](t, wait))
+	if m.phase != wzFinish || cmd == nil {
+		t.Fatalf("attached wizard did not finish cleanly: phase=%v", m.phase)
+	}
 }
 
 // A start the installer refuses returns to the password screen with the error
@@ -425,9 +455,8 @@ func TestWizardExitAsksOnceBeforeLoginOnly(t *testing.T) {
 	}
 }
 
-// Once every step is done, no way out skips the question before a login:
-// ctrl+c while the last title shows, or a pause asked for during the last
-// step, which then has nothing left to pause.
+// Once every step is done, ctrl+c while the last title shows goes through
+// the login question before leaving.
 func TestWizardCompleteInstallAsksBeforeLeaving(t *testing.T) {
 	complete := wizardProgressMsg{ok: true, event: installer.InstallEvent{Final: true, Result: installer.RunResult{Outcome: installer.RunComplete}}}
 
@@ -446,17 +475,6 @@ func TestWizardCompleteInstallAsksBeforeLeaving(t *testing.T) {
 	m, _ = updateWizard(t, m, take[loginResultMsg](t, check))
 	_, cmd = updateWizard(t, m, enter())
 	assertQuit(t, cmd)
-
-	m, _, _ = wizardFixtureWithLogin(t)
-	m.phase = wzSteps
-	m, _ = updateWizard(t, m, ctrlC())
-	m, cmd = updateWizard(t, m, complete)
-	m, quit := follow(t, m, cmd, func(m wizardModel) bool { return m.phase == wzConnect })
-	if quit {
-		t.Fatal("left without asking")
-	}
-	_, cmd = updateWizard(t, m, enter())
-	assertStays(t, cmd)
 }
 
 // The finish title types itself with its own timer. Leaving it with ctrl+c

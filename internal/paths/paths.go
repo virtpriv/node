@@ -19,8 +19,8 @@ const (
 
 	// LayoutVersion records the exact supported base-install
 	// generation. InstallStateFile is the bounded base-install
-	// progress ledger. PasswordPendingMarker closes the gap
-	// between applying and displaying an unattended password.
+	// progress ledger. PasswordPendingMarker is a legacy marker from
+	// older unattended installs and is refused on sight.
 	LayoutVersion         = PrivateDir + "/layout-version"
 	InstallStateFile      = PrivateDir + "/install-state.json"
 	PasswordPendingMarker = PrivateDir + "/password-pending"
@@ -51,11 +51,13 @@ const (
 	InstallBootstrapPrefix = "/var/lib/vpn-install-bootstrap-"
 	InstallBootstrap       = InstallBootstrapPrefix + "service-layout-2"
 
-	// RuntimeDir and InstallLock are transient serialization
-	// state. The stable lock is deliberately separate from the
-	// atomically replaced durable ledger.
-	RuntimeDir  = "/run/vpn"
-	InstallLock = RuntimeDir + "/install.lock"
+	// RuntimeDir, InstallLock, InstallSocket, and InstallStatus are transient
+	// runtime state for the background installer worker. The stable lock is
+	// deliberately separate from the atomically replaced durable ledger.
+	RuntimeDir    = "/run/vpn"
+	InstallLock   = RuntimeDir + "/install.lock"
+	InstallSocket = RuntimeDir + "/install.sock"
+	InstallStatus = RuntimeDir + "/install-status.json"
 	// OperationsLock makes a change's acceptance one step, and the update
 	// worker holds it for its run.
 	OperationsLock = RuntimeDir + "/operations.lock"

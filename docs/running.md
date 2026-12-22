@@ -10,8 +10,7 @@ The installer creates the `vpn` owner account. Choose a login password of at
 least 16 characters, preferably generated and saved in a password manager.
 When the install finishes, it shows the `ssh` command and waits until you log
 in as `vpn` from a new terminal. Your node opens there.
-Unattended installation generates a password and shows it at completion. Save
-it for your first login.
+Unattended installation takes that password up front with `--password-file`.
 
 Installation enables password SSH for `vpn`, also when the provider switched
 password login off for the server. Use that password for your first SSH login

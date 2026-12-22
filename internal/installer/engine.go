@@ -13,8 +13,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"golang.org/x/term"
-
 	"github.com/virtpriv/node/internal/logger"
 	"github.com/virtpriv/node/internal/paths"
 	"github.com/virtpriv/node/internal/steps"
@@ -143,6 +141,8 @@ type stepRunner struct {
 	version    string
 	// show tells the front end that step i changed. It must not block.
 	show func(i int, status StepStatus, err error)
+	// onSay, if set, receives each status line emitted by a running step.
+	onSay func(i int, text string)
 	// todo holds the steps this run does, by their place in the whole list.
 	todo []int
 	// told is the first step the front end has not heard about.
@@ -288,6 +288,9 @@ func (r *stepRunner) Log(k int, text string) {
 func (r *stepRunner) say(i int, text string) {
 	r.setDoing(i, text)
 	logger.Install("step %d/%d: %s", i+1, len(r.steps), text)
+	if r.onSay != nil {
+		r.onSay(i, text)
+	}
 }
 
 func (r *stepRunner) setDoing(i int, text string) {
@@ -337,26 +340,22 @@ const RootLoginOffNotice = "Root can no longer log in over SSH, so if you close 
 const RootLoginMayBeOffNotice = "Root's SSH login may already be off, so keep this terminal open and check in a new terminal that you can log in as " +
 	paths.AdminUser + "."
 
-// StopError reports an install that did not finish. NotStarted means this
-// run began no step, because nothing was ever recorded or the start was
-// refused. Paused means it stopped with no step failed, between
-// two steps or in a step's wait, and a step stopped in its wait is not
-// recorded. DoneNum and DoneName name the last step recorded, and the step
-// named is the one the next run does.
+// StopError reports an install that did not finish in this terminal.
+// NotStarted means this run began no step, because the user exited before
+// starting or the start was refused. Detached means the user disconnected or
+// pressed Ctrl+C while the background install service continues running.
 // Otherwise the step named failed with Err, or, with no step named,
 // finishing the install failed. StartErr is why the last start was refused
 // when the owner then left. RootLoginOff is set once root's SSH login is
 // off, RootLoginMayBeOff when the SSH step failed after it may have turned
-// it off. Again is the command that runs the install again, see
+// it off. Again is the command that runs or re-attaches to the install, see
 // againCommand.
 type StopError struct {
 	Again             string
 	NotStarted        bool
-	Paused            bool
+	Detached          bool
 	StepName          string
 	StepNum, Total    int
-	DoneNum           int
-	DoneName          string
 	Err               error
 	StartErr          error
 	RootLoginOff      bool
@@ -369,8 +368,8 @@ func (e *StopError) Error() string {
 		return fmt.Sprintf("install did not start: %v", e.StartErr)
 	case e.NotStarted:
 		return "install did not start"
-	case e.Paused:
-		return fmt.Sprintf("install paused after step %d of %d (%s)", e.DoneNum, e.Total, e.DoneName)
+	case e.Detached:
+		return "detached from running install; install continues in the background"
 	case e.StepName == "":
 		return e.Err.Error()
 	}
@@ -409,21 +408,27 @@ func runsInstalledVPN() bool {
 	return self == paths.BinaryPath
 }
 
-// againCommand is the command that runs the install again, named the way
-// this run was started, or "" while it is not certain that the vpn command
-// exists. That is certain once step 1 is recorded or when the running
-// program is the installed vpn. sudo is named when this run came through
-// sudo, when step 2, which installs it, is recorded, or when the caller is
-// not root. Otherwise the caller is root on a machine that may have no sudo
-// yet, and types the command as it is. An unattended run is continued
-// unattended, since a plain run is refused while a generated password is
-// still owed.
+// againCommand is the command that runs or re-attaches to the install, named
+// the way this run was started, or "" while it is not certain that the vpn
+// command exists. That is certain once step 1 is recorded or when the running
+// program is the installed vpn. sudo is named when this run came through sudo,
+// when step 2, which installs it, is recorded, or when the caller is not root.
+// Otherwise the caller is root on a machine that may have no sudo yet, and
+// types the command as it is.
 func againCommand(unattended bool, led *installLedger) string {
-	if !runsInstalledVPN() && (led == nil || !led.done(vpnProgramStep)) {
+	return againCommandFromState(
+		unattended,
+		led != nil && led.done(vpnProgramStep),
+		led != nil && led.done(basePackagesStep),
+	)
+}
+
+func againCommandFromState(unattended, vpnInstalled, sudoInstalled bool) string {
+	if !runsInstalledVPN() && !vpnInstalled {
 		return ""
 	}
 	cmd := "vpn install"
-	if os.Geteuid() != 0 || os.Getenv("SUDO_UID") != "" || (led != nil && led.done(basePackagesStep)) {
+	if os.Geteuid() != 0 || os.Getenv("SUDO_UID") != "" || sudoInstalled {
 		cmd = "sudo " + cmd
 	}
 	if unattended {
@@ -454,9 +459,16 @@ func (e *StopError) Lines() []string {
 		} else {
 			out = append(out, "To start it, run the installer again.")
 		}
-	case e.Paused:
-		out = append(out, fmt.Sprintf("Install paused after step %d of %d (%s).", e.DoneNum, e.Total, e.DoneName))
-		run = fmt.Sprintf("To continue with step %d (%s), run:", e.StepNum, e.StepName)
+	case e.Detached:
+		out = append(out,
+			"Detached from running install. Installation continues in the background.",
+			"Logs are in "+paths.LogFile+".",
+		)
+		if e.Again != "" {
+			run = "To watch progress again, run:"
+		} else {
+			out = append(out, "To watch progress again, run the installer again.")
+		}
 	case e.StepName != "":
 		// A command's output ends in a line break, which would print an
 		// empty line here.
@@ -490,9 +502,9 @@ func (e *StopError) Lines() []string {
 	return out
 }
 
-// PrintStop shows in the shell why an install ended without finishing, once
-// the install screen has closed. The reason is a pause, a refusal or a
-// failure.
+// PrintStop shows in the shell why an install ended without finishing in this
+// terminal, once the install screen has closed. The reason is a detach, a
+// refusal or a failure.
 func PrintStop(err error) {
 	lines := []string{"Failed: " + err.Error()}
 	var stop *StopError
@@ -501,19 +513,6 @@ func PrintStop(err error) {
 	}
 	fmt.Fprintln(os.Stderr)
 	theme.PrintShell(os.Stderr, lines)
-}
-
-// nextStep returns the step the next run of steps against led starts with:
-// the first step the planner would run, leaving out a gate that already
-// passed, since gates run again on every pass anyway. ok is false when every
-// step is recorded.
-func nextStep(steps []InstallStep, led *installLedger) (int, bool) {
-	for i, p := range planRun(steps, led) {
-		if p.Run && (steps[i].Kind != StepGate || !led.done(steps[i].Key)) {
-			return i, true
-		}
-	}
-	return 0, false
 }
 
 // classifyRun describes execution progress. RunComplete means every step
@@ -552,47 +551,6 @@ func classifyRun(
 		StepNum:  current + 1,
 		Total:    total,
 	}
-}
-
-// ── Unattended front-end ─────────────────────────────────
-
-// RunInstallUnattended runs the steps without the install screen for
-// `vpn install --unattended`, with the same runner, ledger and log, and one
-// line per step on stdout. It has no pause. A process that is killed leaves
-// its running step unrecorded, so the next run does that step again.
-func RunInstallUnattended(
-	steps []InstallStep, version string, ledger *installLedger,
-	ledgerPath string,
-) (RunResult, error) {
-	r, err := newStepRunner(steps, version, ledger, ledgerPath)
-	if err != nil {
-		return RunResult{}, err
-	}
-	total := len(steps)
-	// On a terminal the running step shows [....] until it ends, then its
-	// line is written again in place. Saved to a file, each line is written
-	// once, when its step ends, so the file holds no rewrites.
-	live := term.IsTerminal(int(os.Stdout.Fd()))
-	r.show = func(i int, status StepStatus, err error) {
-		n, name := i+1, steps[i].Name
-		if live && (status == StepDone || status == StepFailed) {
-			fmt.Print("\r")
-		}
-		switch status {
-		case StepRunning:
-			if live {
-				fmt.Printf("  [....] [%d/%d] %s", n, total, name)
-			}
-		case StepFailed:
-			// Why it failed follows once, in the lines the run ends with.
-			fmt.Printf("  [FAIL] [%d/%d] %s\n", n, total, name)
-		case StepSkipped:
-			fmt.Printf("  [skip] [%d/%d] %s\n", n, total, name)
-		case StepDone:
-			fmt.Printf("  [done] [%d/%d] %s\n", n, total, name)
-		}
-	}
-	return r.run(context.Background()), nil
 }
 
 // willRun suppresses the password screen only when the planner proves its

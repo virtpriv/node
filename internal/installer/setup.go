@@ -5,7 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/virtpriv/node/internal/config"
 	"github.com/virtpriv/node/internal/host"
@@ -25,25 +29,36 @@ func SetVersion(v string) { appVersion = v }
 // binary inspected the machine and decided by itself. The old implicit flow
 // and its configuration and service probe are gone.
 //
+// Installation steps execute in a background systemd service
+// (`vpn-install.service`, running `vpn install-worker`) so SSH disconnects or
+// Ctrl+C detach cleanly without interrupting an in-progress install.
+// Re-running `sudo vpn install` re-attaches as an observer over
+// /run/vpn/install.sock while the service is active.
+//
 // The step model, resume planner and step runner live in engine.go, the
-// ledger in ledger.go, the interactive session in interactive.go, and
-// presentation in internal/tui/install. The TUI submits choices and
-// observes the engine's progress.
+// ledger in ledger.go, the worker and socket hub in worker.go, the client
+// observer in client.go, the interactive session in interactive.go, and
+// presentation in internal/tui/install.
 
 // InstallOptions carries the `vpn install` command line.
 type InstallOptions struct {
-	// Unattended runs without a TUI or prompts and generates a login password.
+	// Unattended runs without a TUI or prompts and streams step lines to stdout.
 	// SSH keys are configured by the owner after installation.
 	Unattended bool
+	// PasswordFile supplies the owner login password for unattended installs
+	// (a file path, or "-" to read from stdin). Required when identity.access
+	// has not yet been recorded.
+	PasswordFile string
 }
 
-// installStartupDependencies keeps the lifecycle authorization boundary
-// testable against isolated paths. The production constructor below supplies
-// the same paths, lock, classifier, preflight, and initializer used before this
-// seam was introduced.
+// installStartupDependencies keeps the lifecycle authorization and
+// client/worker boundaries testable against isolated paths without requiring
+// systemd or root.
 type installStartupDependencies struct {
 	runtimeDir          string
 	installLock         string
+	installSocket       string
+	installStatus       string
 	fs                  lifecycleFS
 	lookup              identityLookup
 	acquireRunLock      func(string, string) (*os.File, error)
@@ -54,13 +69,31 @@ type installStartupDependencies struct {
 	inhibitShutdown func(why string) (release func(), err error)
 	// systemBusRunning reports whether anything could hold off a restart.
 	systemBusRunning func() bool
+	buildSteps       func(*InstallDecisions, func() error) []InstallStep
+	validateSteps    bool
+	complete         func(*installLedger, int) error
+	startWorker      func() error
+	workerAlive      func() (bool, error)
+	stdin            io.Reader
+	peerUID          *uint32
+	startTimeout     time.Duration
+}
+
+func (d installStartupDependencies) expectedPeerUID() uint32 {
+	if d.peerUID != nil {
+		return *d.peerUID
+	}
+	return 0
 }
 
 func productionInstallStartupDependencies() installStartupDependencies {
+	fs := productionLifecycleFS()
 	return installStartupDependencies{
 		runtimeDir:          paths.RuntimeDir,
 		installLock:         paths.InstallLock,
-		fs:                  productionLifecycleFS(),
+		installSocket:       paths.InstallSocket,
+		installStatus:       paths.InstallStatus,
+		fs:                  fs,
 		lookup:              productionIdentityLookup(),
 		acquireRunLock:      acquireRunLock,
 		classifyLifecycle:   classifyLifecycleState,
@@ -74,6 +107,17 @@ func productionInstallStartupDependencies() installStartupDependencies {
 			return func() { inhibitor.Release() }, nil
 		},
 		systemBusRunning: system.SystemBusRunning,
+		buildSteps:       buildInstallSteps,
+		validateSteps:    true,
+		complete: func(ledger *installLedger, stepCount int) error {
+			if err := prepareInstallCompletion(ledger, stepCount); err != nil {
+				return err
+			}
+			return publishTerminalLedger(ledger, fs.ledger)
+		},
+		startWorker: startInstallWorkerUnit,
+		workerAlive: installWorkerUnitAlive,
+		stdin:       os.Stdin,
 	}
 }
 
@@ -113,206 +157,188 @@ var newInstallStartupDependencies = productionInstallStartupDependencies
 
 // RunInstall is the `sudo vpn install` entry point.
 func RunInstall(opts InstallOptions, frontend InstallFrontend) (retErr error) {
-	// Registered first, so it runs last and logs the error as the shell gets it.
-	defer func() { logEnd(retErr) }()
 	if os.Geteuid() != 0 {
-		return &StopError{NotStarted: true, StartErr: errors.New("the installer must run as root"),
-			Again: againCommand(opts.Unattended, nil)}
+		err := &StopError{
+			NotStarted: true,
+			StartErr:   errors.New("the installer must run as root"),
+			Again:      againCommand(opts.Unattended, nil),
+		}
+		logEnd(err)
+		return err
 	}
+	return runInstallWithDeps(opts, frontend, newInstallStartupDependencies())
+}
 
-	// Package operations run without prompts for the whole run, as the
-	// retired bootstrap script did, so debconf asks nothing.
-	os.Setenv("DEBIAN_FRONTEND", "noninteractive")
-	// A server named in no_proxy would make apt skip Tor for it.
-	os.Unsetenv("no_proxy")
-	deps := newInstallStartupDependencies()
+func runInstallWithDeps(
+	opts InstallOptions,
+	frontend InstallFrontend,
+	deps installStartupDependencies,
+) (retErr error) {
+	// Client logs pre-worker refusals; once the background worker owns the
+	// run, the worker writes the terminal log line itself.
+	workerOwned := false
+	defer func() {
+		if !workerOwned {
+			logEnd(retErr)
+		}
+	}()
 
-	// The transient stable lock is acquired before classification. It is not
-	// durable lifecycle state and remains the same inode while the ledger is
-	// atomically replaced.
-	runLock, err := deps.acquireRunLock(deps.runtimeDir, deps.installLock)
+	// Re-attach automatically if an install worker is already running.
+	client, attached, err := tryAttachRunningInstall(deps)
 	if err != nil {
 		return err
 	}
-	defer runLock.Close()
+	if attached {
+		workerOwned = true
+		if opts.Unattended {
+			sigCh := make(chan os.Signal, 1)
+			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+			defer signal.Stop(sigCh)
+			return observeUnattended(client, true, nil, sigCh)
+		}
+		if frontend == nil {
+			client.close()
+			return errors.New("interactive installation requires a frontend")
+		}
+		view := snapshotToInstallView(client.snap)
+		session := newAttachedSession(client)
+		_, err := finishInteractive(session, view, frontend, nil)
+		return err
+	}
 
-	fs := deps.fs
-	lookup := deps.lookup
-	lifecycle, err := deps.classifyLifecycle(fs, lookup)
+	lifecycle, err := deps.classifyLifecycle(deps.fs, deps.lookup)
 	if err != nil {
 		return err
 	}
 	// From here the install record is known. Once it shows root's SSH login
 	// turned off, every error also says how to get back in.
 	ledger := lifecycle.Ledger
-	// A pause, a refused start, a failed step and a refused finish name the
-	// same command to run the install again.
 	defer func() {
 		if stop, ok := errors.AsType[*StopError](retErr); ok && stop.Again == "" {
 			stop.Again = againCommand(opts.Unattended, ledger)
 		}
 	}()
 	defer func() { retErr = withRootLoginOff(retErr, ledger) }()
+
 	if lifecycle.Disposition == lifecycleCompleted {
 		logger.Install("already installed, no changes were made")
 		fmt.Println("\n  Virtual Private Node is already installed. No changes were made.")
 		return nil
 	}
-	if lifecycle.Disposition != lifecyclePristine &&
-		!opts.Unattended && passwordPending() {
-		return &StopError{NotStarted: true, Again: againCommand(true, ledger), StartErr: errors.New(
-			"an unattended install stopped before it showed its password, so it has to be continued unattended")}
-	}
-
 	if !opts.Unattended && frontend == nil {
 		return errors.New("interactive installation requires a frontend")
 	}
 
-	// Restarts wait until the run ends. Debian's update program restarts
-	// the machine when the restart flag is up, and step 10 runs it. Without
-	// a system bus nothing can hold off a restart, so the hold is taken at
-	// the end of step 2, which installs and starts the bus. A run that would
-	// skip step 2 does not start without it.
+	// Verify restarts can be held off before running preflight or starting
+	// the worker. The worker takes the actual hold for the duration of the run.
 	hold := &restartHold{take: deps.inhibitShutdown}
-	defer hold.release()
 	if err := hold.ensure(); err != nil {
 		if deps.systemBusRunning() || (ledger != nil && ledger.done(basePackagesStep)) {
 			return &StopError{NotStarted: true, StartErr: err}
 		}
-		logger.Install("the system bus is not running, so restarts are held off once step 2 has started it")
+	} else {
+		hold.release()
 	}
 
 	// Preflight is read-only and precedes every durable initialization.
-	err = deps.runPreflight()
-	if err != nil {
+	if err := deps.runPreflight(); err != nil {
 		return err
 	}
 
-	if lifecycle.Disposition == lifecyclePristine {
-		ledger, err = deps.initializeLifecycle(fs, lookup)
+	needIdentity := lifecycle.Disposition != lifecycleCompletionPending &&
+		(ledger == nil || !ledger.done("identity.access"))
+
+	if opts.Unattended {
+		var pw loginpassword.Password
+		if needIdentity {
+			pw, err = readPasswordFile(opts.PasswordFile, deps.stdin)
+			if err != nil {
+				return &StopError{NotStarted: true, StartErr: err}
+			}
+		}
+		client, err := startAndConnectWorker(deps, pw, os.Getenv("SSH_CONNECTION"))
+		pw = loginpassword.Password{}
 		if err != nil {
 			return err
 		}
-	} else if lifecycle.Disposition == lifecycleBootstrap {
-		ledger, err = resumeLifecycleBootstrap(fs, lookup)
-		if err != nil {
+		workerOwned = true
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		defer signal.Stop(sigCh)
+		return observeUnattended(client, false, ledger, sigCh)
+	}
+
+	steps := deps.buildSteps(&InstallDecisions{}, nil)
+	if deps.validateSteps {
+		if err := validateBaseInstallSteps(steps); err != nil {
 			return err
 		}
 	}
+	view := launcherInstallView(steps, needIdentity, ledger)
+	session := newLauncherSession(deps, needIdentity, ledger, os.Getenv("SSH_CONNECTION"))
+	started, err := finishInteractive(session, view, frontend, ledger)
+	workerOwned = started
+	return err
+}
 
-	dec := &InstallDecisions{}
-	steps := buildInstallSteps(dec, hold.ensure)
-	if err := validateBaseInstallSteps(steps); err != nil {
-		return err
-	}
-
-	completeInteractive := func() error {
-		if err := prepareInstallCompletion(ledger, len(steps)); err != nil {
-			return err
+func finishInteractive(
+	session *InstallSession,
+	view InstallView,
+	frontend InstallFrontend,
+	ledger *installLedger,
+) (workerStarted bool, retErr error) {
+	final, detached, started, frontendErr := runInstallInteractive(session, view, frontend)
+	workerStarted = started
+	if !started {
+		if frontendErr != nil {
+			return false, frontendErr
 		}
-		return publishTerminalLedger(ledger)
-	}
-
-	var res RunResult
-	var startErr error
-	// An unattended run generates its password. A run that only finishes a
-	// recorded install needs one when an earlier pass applied a password it
-	// never showed.
-	if opts.Unattended && (lifecycle.Disposition != lifecycleCompletionPending || passwordPending()) {
-		if err := fillGeneratedPassword(dec); err != nil {
-			return err
+		return false, &StopError{
+			NotStarted: true,
+			StartErr:   session.refusal(),
+			Again:      session.againCommand(),
 		}
 	}
-
-	if lifecycle.Disposition == lifecycleCompletionPending {
-		res = RunResult{Outcome: RunComplete, Total: len(steps)}
-	} else if opts.Unattended {
-		fmt.Printf("\n  Virtual Private Node, unattended install\n\n")
-		res, err = RunInstallUnattended(
-			steps, appVersion, ledger, paths.InstallStateFile)
-	} else {
-		runner, runnerErr := newStepRunner(steps, appVersion, ledger, paths.InstallStateFile)
-		if runnerErr != nil {
-			return runnerErr
-		}
-		session := newInstallSession(runner, dec, completeInteractive)
-		res, err = runInstallInteractive(session, installView(session), frontend)
-		startErr = session.refusal()
-	}
-	if err != nil {
-		return err
-	}
-	if lifecycle.Disposition == lifecycleCompletionPending && !opts.Unattended {
-		if err := completeInteractive(); err != nil {
-			return err
-		}
-	}
-	switch res.Outcome {
-	case RunFailed:
-		// The runner already logged the failure line. main prints the
-		// error to stderr.
-		return &StopError{StepName: res.StepName, StepNum: res.StepNum, Total: res.Total, Err: res.Err,
-			RootLoginMayBeOff: rootLoginMayBeOff(res.Err)}
-	case RunInterrupted:
-		if len(ledger.Steps) == 0 {
-			return &StopError{NotStarted: true, StartErr: startErr}
-		}
-		stop := &StopError{Paused: true, Total: len(steps), StartErr: startErr}
-		if i, ok := nextStep(steps, ledger); ok {
-			stop.StepNum, stop.StepName = i+1, steps[i].Name
-		}
-		for i, s := range steps {
-			if ledger.done(s.Key) {
-				stop.DoneNum, stop.DoneName = i+1, s.Name
+	if final != nil {
+		if final.State == installStateComplete && final.CompletionErr == "" && final.Failure == "" {
+			if frontendErr != nil {
+				return true, frontendErr
 			}
+			// Both paths leave the connect command in the shell. The install terminal
+			// never opens the node TUI. The owner reaches it by logging in over SSH.
+			printConnectInstructions()
+			return true, nil
 		}
-		stop.Again = againCommand(opts.Unattended, ledger)
-		return stop
+		stop := finalToStopError(final, false, ledger)
+		if s, ok := errors.AsType[*StopError](stop); ok && s.Again == "" {
+			s.Again = session.againCommand()
+		}
+		return true, stop
 	}
-
-	if opts.Unattended {
-		if err := prepareInstallCompletion(ledger, len(steps)); err != nil {
-			return err
-		}
-		if needsPasswordReapply(dec.GeneratedPassword,
-			dec.PasswordApplied, passwordPending()) {
-			// Seen in a live run. An earlier unattended pass applied a
-			// generated password and died before printing it, so nobody
-			// has seen a working password, and this pass skipped the
-			// identity step from the ledger. Apply this pass's generated
-			// password now, so the line printed below is one that works.
-			if err := host.SetLoginPassword(dec.Password); err != nil {
-				return fmt.Errorf(
-					"re-apply admin password: %w", err)
-			}
-			dec.PasswordApplied = true
-			logger.Install("admin password re-applied at " +
-				"completion, because an earlier pass applied one that " +
-				"was never displayed")
+	if detached {
+		return true, &StopError{
+			Detached:     true,
+			RootLoginOff: session.rootLoginOff(),
+			Again:        session.againCommand(),
 		}
 	}
-
-	if dec.GeneratedPassword != "" && dec.PasswordApplied {
-		// Unattended installs only, and only when this pass applied the
-		// password. A ledger skip with no pending marker means an older
-		// password, already shown, still stands. Printed once, never logged.
-		if err := printGeneratedPassword(dec.GeneratedPassword); err != nil {
-			return err
-		}
-		if err := clearPasswordPendingMarkerStrict(); err != nil {
-			return err
+	if frontendErr != nil {
+		logger.Install("detached from running install (%v); install continues in the background", frontendErr)
+		return true, frontendErr
+	}
+	if !session.lostStream() {
+		logger.Install("detached from running install; install continues in the background")
+		return true, &StopError{
+			Detached:     true,
+			RootLoginOff: session.rootLoginOff(),
+			Again:        session.againCommand(),
 		}
 	}
-	if opts.Unattended {
-		if err := publishTerminalLedger(ledger); err != nil {
-			return err
-		}
+	return true, &StopError{
+		Err:          errors.New("install worker stopped unexpectedly"),
+		RootLoginOff: session.rootLoginOff(),
+		Again:        session.againCommand(),
 	}
-
-	// Both paths leave the connect command in the shell. The install terminal
-	// never opens the node TUI. The owner reaches it by logging in over SSH.
-	printConnectInstructions()
-	return nil
 }
 
 // withRootLoginOff adds the way back in to an install error once the install
@@ -330,19 +356,14 @@ func withRootLoginOff(err error, ledger *installLedger) error {
 }
 
 // logEnd says in the log why a run ended without finishing, so the log does
-// not just stop when the run returns. A pause says how far the install got and
-// what running it again does. A failed step's own line already says why.
+// not just stop when the run returns. A failed step's own line already says why.
 func logEnd(err error) {
 	stop, ok := errors.AsType[*StopError](err)
 	switch {
 	case err == nil:
 	case !ok:
 		logger.Install("install FAILED: %v", err)
-	case stop.Paused:
-		logger.Install(
-			"install PAUSED after step %d of %d (%s), "+
-				"run %s to continue with step %d",
-			stop.DoneNum, stop.Total, stop.DoneName, stop.Again, stop.StepNum)
+	case stop.Detached:
 	case stop.NotStarted && stop.StartErr != nil:
 		logger.Install("install did not start: %v", stop.StartErr)
 	case stop.NotStarted:
@@ -385,40 +406,13 @@ func prepareInstallCompletion(ledger *installLedger, stepCount int) error {
 	return nil
 }
 
-func publishTerminalLedger(ledger *installLedger) error {
-	if passwordPending() {
-		return errors.New(
-			"cannot mark installation complete while password delivery is pending")
-	}
+func publishTerminalLedger(ledger *installLedger, ledgerPath string) error {
 	if err := ledger.markComplete(); err != nil {
 		return err
 	}
-	if err := ledger.save(paths.InstallStateFile); err != nil {
+	if err := ledger.save(ledgerPath); err != nil {
 		return fmt.Errorf("publish terminal install ledger: %w", err)
 	}
-	return nil
-}
-
-func printGeneratedPassword(password string) error {
-	_, err := fmt.Fprintf(os.Stdout,
-		"\n  Login password for %q (SAVE IT, it will not be shown again):\n\n  %s\n",
-		paths.AdminUser, password)
-	if err != nil {
-		return fmt.Errorf("display generated login password: %w", err)
-	}
-	return nil
-}
-
-// fillGeneratedPassword prepares the password of an unattended install. Its
-// delivery follows the applied/pending-marker contract.
-func fillGeneratedPassword(dec *InstallDecisions) error {
-	gen := generateAdminPassword()
-	pw, err := loginpassword.New(gen)
-	if err != nil {
-		return err
-	}
-	dec.Password = pw
-	dec.GeneratedPassword = gen
 	return nil
 }
 

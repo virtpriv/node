@@ -25,6 +25,12 @@ func TestLifecycleStateUsesPrivateBoundary(t *testing.T) {
 	if InstallLock != RuntimeDir+"/install.lock" {
 		t.Errorf("install lock %q is not below runtime dir", InstallLock)
 	}
+	if InstallSocket != RuntimeDir+"/install.sock" {
+		t.Errorf("install socket %q is not below runtime dir", InstallSocket)
+	}
+	if InstallStatus != RuntimeDir+"/install-status.json" {
+		t.Errorf("install status %q is not below runtime dir", InstallStatus)
+	}
 	if InstallLock == InstallStateFile {
 		t.Error("stable lock and replaceable ledger share a path")
 	}
