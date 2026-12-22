@@ -125,11 +125,6 @@ const (
 	// owner authentication. Effective policy is verified before SSH restarts.
 	SSHDDropIn = "/etc/ssh/sshd_config.d/00-vpn-hardening.conf"
 
-	// OldSSHDDropIn is the path v0.6.x used under its earlier name. Its
-	// presence is lifecycle-conflict evidence. The installer refuses it and
-	// never deletes, adopts, or rewrites it.
-	OldSSHDDropIn = "/etc/ssh/sshd_config.d/00-rlvpn-hardening.conf"
-
 	Fail2banJail = "/etc/fail2ban/jail.local"
 	// AutoUpgrades and UnattendedUpgrades are the two settings files of
 	// Debian's unattended-upgrades package. vpn reads them and never writes
@@ -159,9 +154,7 @@ const (
 
 const (
 	// AdminUser is the node's admin login, the same name as the
-	// binary, so there is one name to know. It is a clean break
-	// from the old ripsline user. Existing old identities are
-	// refused by the fresh-install lifecycle classifier.
+	// binary, so there is one name to know.
 	AdminUser          = "vpn"
 	AdminHome          = "/home/" + AdminUser
 	AdminBashProfile   = AdminHome + "/.bash_profile"

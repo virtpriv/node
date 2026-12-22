@@ -188,8 +188,8 @@ func TestRootRunInstallEarlyExitsDoNotMutateProtectedState(t *testing.T) {
 		name string
 		seed func(*testing.T, *lifecycleFixture)
 	}{
-		{"unmarked legacy installation", func(t *testing.T, f *lifecycleFixture) {
-			if err := os.WriteFile(f.fs.unmarkedPaths[2],
+		{"unmarked installation", func(t *testing.T, f *lifecycleFixture) {
+			if err := os.WriteFile(f.fs.unmarkedPaths[1],
 				[]byte("preserve me"), 0o600); err != nil {
 				t.Fatal(err)
 			}
