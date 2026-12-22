@@ -299,3 +299,78 @@ func TestNodeCheckRefusesChangedOrUnreadableSettings(t *testing.T) {
 		t.Fatalf("settings changed since the review: %v", err)
 	}
 }
+
+func TestWorkerAcceptsImplementedHostStep(t *testing.T) {
+	m := workflowFixture().Review.Manifest
+	m.HostSteps = []string{"fail2ban-ssh-normal-mode"}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("manifest failed validation: %v", err)
+	}
+	if err := ValidateBuild(m, "0.7.1"); err != nil {
+		t.Fatalf("worker rejected implemented host step: %v", err)
+	}
+}
+
+func TestValidateHostStepsEnforcesDeclaredServices(t *testing.T) {
+	registry := map[string]hostStepSpec{
+		"monero-config": {
+			id:       "monero-config",
+			title:    "Update Monero settings",
+			services: []protocol.Component{protocol.Monero},
+			run:      func() error { return nil },
+		},
+	}
+	m := workflowFixture().Review.Manifest
+	m.HostSteps = []string{"monero-config"}
+	if err := validateHostStepsWith(m, registry); err == nil || !strings.Contains(err.Error(), "host_services") {
+		t.Fatalf("expected missing host_services refusal, got %v", err)
+	}
+	m.HostServices = []protocol.Component{protocol.Monero}
+	if err := validateHostStepsWith(m, registry); err != nil {
+		t.Fatalf("rejected host step with declared service: %v", err)
+	}
+}
+
+func TestBinaryUpdatesSkipsHostServicesOnlyComponents(t *testing.T) {
+	// Same Monero version, affected only via host_services -> no binary download/install.
+	j := moneroWorkflowFixture()
+	j.Review.Source.Monero = component.MoneroVersion
+	j.Review.Manifest.Sources = []protocol.Versions{j.Review.Source}
+	j.Review.Manifest.HostServices = []protocol.Component{protocol.Monero}
+	j.Affected = j.Review.Manifest.Affected(j.Review.Source)
+	if !slices.Equal(j.Affected, []protocol.Component{protocol.Monero}) {
+		t.Fatalf("host_services did not mark Monero affected: %v", j.Affected)
+	}
+	if got := binaryUpdates(j); len(got) != 0 {
+		t.Fatalf("host_services-only update requested binary updates: %v", got)
+	}
+	root, binary := workerFiles(t, j)
+	needs, err := spaceNeeds(root, binary, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawData := false
+	for _, n := range needs {
+		if n.path == dataDir(protocol.Monero) {
+			sawData = true
+		}
+		if n.path == installDir {
+			t.Fatalf("host_services-only update checked installDir %s: %+v", installDir, needs)
+		}
+	}
+	if !sawData {
+		t.Fatalf("host_services-only update omitted Monero data dir: %+v", needs)
+	}
+
+	// Version change -> binary update required.
+	upgrading := moneroWorkflowFixture()
+	if got := binaryUpdates(upgrading); !slices.Equal(got, []protocol.Component{protocol.Monero}) {
+		t.Fatalf("version change missed binary update: %v", got)
+	}
+
+	// Repair job -> always re-installs affected binaries even if version matches.
+	j.Previous = strings.Repeat("b", 64)
+	if got := binaryUpdates(j); !slices.Equal(got, []protocol.Component{protocol.Monero}) {
+		t.Fatalf("repair job skipped binary update: %v", got)
+	}
+}

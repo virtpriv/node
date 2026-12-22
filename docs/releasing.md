@@ -5,9 +5,9 @@ and published, the update plan it carries, and how a managed update runs on a
 node. Owners updating their node read [Updating Your Node](updating.md).
 
 vpn's managed updater coordinates `vpn`, optional installed Monero (`monerod`),
-and explicitly implemented host changes on Debian 13 amd64. This release
-implements no host steps. Base-only nodes (and `vpn`-only releases) keep the
-fast 3-step `vpn`-only update and never download or touch Monero.
+and explicitly implemented host changes on Debian 13 amd64. Base-only nodes (and
+`vpn`-only releases with no `host_steps`) keep the fast 3-step `vpn`-only update
+and never download or touch Monero.
 
 ## Release authoring
 
@@ -46,11 +46,11 @@ GOTOOLCHAIN=local go run ./cmd/release -sign VERSION path/to/tested-update-plan.
 The command refuses a Git checkout with changes or with files Git does not
 ignore. It validates the plan against the version being built, the pinned
 Monero version and archive SHA-256 in `internal/component/versions.go`, and
-implemented host steps (refusing any host step in this release), then builds
-and packages vpn. It ignores Go settings saved with `go env -w`, so set any
-you need, such as `GOPROXY`, in the shell. The exact reviewed plan bytes go
-into the archive. A build without a plan produces a bootstrap archive without
-a managed plan.
+implemented host steps (refusing unknown step IDs or missing `host_services`
+entries), then builds and packages vpn. It ignores Go settings saved with
+`go env -w`, so set any you need, such as `GOPROXY`, in the shell. The exact
+reviewed plan bytes go into the archive. A build without a plan produces a
+bootstrap archive without a managed plan.
 
 With `-sign` the command signs the manifest with the release key in your local
 GPG keyring, which can prompt through your normal GPG setup, then checks the
@@ -77,8 +77,8 @@ The plan has these fields:
 | `minimum_free_mib` | Free space, at least 1024 MiB, that must remain on the update staging filesystem (`/var/lib/vpn/private/updates`) and on `/var/lib/monero` when Monero is affected. Checked before downloading (when Monero is affected) and again before any service stops or `vpn` is replaced |
 | `sources` | Exact tested objects containing `vpn` and optional `monero`. An empty or omitted `monero` version means the Monero add-on is not installed |
 | `monero` | Object with four-part numeric `version` and lowercase upstream archive `sha256`, both equal to the values pinned in `internal/component/versions.go` at the release commit |
-| `host_steps` | Ordered operation IDs implemented in the target worker. This release implements none |
-| `host_services` | Optional affected component names (such as `monero`) for host steps. Absent add-ons are never enabled or affected |
+| `host_steps` | Ordered operation IDs implemented in the target worker (`internal/update/host_steps.go`). Currently implemented: `fail2ban-ssh-normal-mode` |
+| `host_services` | Optional affected component names (such as `monero`) for host steps. Absent add-ons are never enabled or affected; an affected component whose binary version did not change is guarded, stopped, started, and health-checked without redownloading its archive |
 | `recovery_from` | Optional exact vpn archive digests this release can repair |
 | `bridge` | Optional earlier vpn version. A node this plan does not admit is told to install that release first. The bridge of a stable release must be stable |
 
@@ -99,11 +99,24 @@ a release should also admit those older sources, so that a node behind by
 own transition test, which is light when no component or host change is
 skipped.
 
-There is no host operation in this release. The release command and the
-worker both refuse a plan that names one. A host operation requires
-implementation in the target worker, including repeat-safe preconditions and
-postconditions. The plan cannot supply shell commands, file destinations,
+Every host operation named in `host_steps` must be explicitly implemented in
+`internal/update/host_steps.go`; both `cmd/release` and the worker refuse
+unknown step IDs or host steps whose required services are missing from
+`host_services`. Host steps must be repeat-safe (idempotent across crashes,
+reboots, and Retries), verify their own postconditions, converge only vpn's own
+managed files, and preserve intentional vpn-managed host state (such as
+observed SSH ports, the SSH password-login toggle, apt components, and Monero
+RPC credentials). The plan cannot supply shell commands, file destinations,
 signing keys, or arbitrary URLs.
+
+Currently implemented host steps:
+
+- `fail2ban-ssh-normal-mode`: converges `/etc/fail2ban/jail.local` to the
+  current release's normal-mode SSH jail for sshd's observed ports, ensures
+  `fail2ban.service` is enabled and active, and verifies the live jail. It is a
+  no-op when the file already matches, `fail2ban.service` is active, and the
+  live jail passes verification. Retire a step from `host_steps.go` once no
+  admitted source release still needs it.
 
 ## Release candidates and publication
 
@@ -185,37 +198,44 @@ its worker has exited, and Start and Retry are refused while another job runs.
 Root's independent maintenance authority remains.
 
 When no managed service is affected (a base-only node or a `vpn`-only release),
-the worker runs three steps, and every run does all three: "Check the node",
-"Check free space", and "Finish VPN update". It verifies that the node's
-settings still load and match the reviewed configuration hash, checks free
-space on staging and `/usr/local/bin`, checks the approved `vpn` binary
-against its hash, atomically replaces `/usr/local/bin/vpn`, and verifies the
-hash again. No Monero archive is downloaded and `monerod` is never touched.
+the worker runs "Check the node", "Check free space", any listed `host_steps`
+(saving `host_changes_begun` before the first host step), and "Finish VPN
+update". When `host_steps` is empty, it keeps the fast three-step path. It
+verifies that the node's settings still load and match the reviewed
+configuration hash (plus any read-only host-step preconditions), checks free
+space on staging and `/usr/local/bin`, runs any listed host steps, checks the
+approved `vpn` binary against its hash, atomically replaces `/usr/local/bin/vpn`,
+and verifies the hash again. No Monero archive is downloaded and `monerod` is
+never touched.
 
 When Monero is affected, the worker runs the guarded service workflow:
 
 1. **Check the node:** verifies that the node's settings still match the
-   reviewed hash and checks `/proc/<pid>/exe` against `/usr/local/bin/monerod`
-   so a stopped or externally replaced `monerod` refuses the update while it
-   can still be canceled.
-2. **Download and verify release files:** checks floor free space before
-   downloading, takes `monero-linux-x64-vVERSION.tar.bz2` from
-   `/home/vpn/releases` or downloads it over Tor, verifies its pinned SHA-256,
-   extracts only `monerod`, and records the extracted binary's SHA-256.
+   reviewed hash, checks `/proc/<pid>/exe` against `/usr/local/bin/monerod` so
+   a stopped or externally replaced `monerod` refuses the update while it can
+   still be canceled, and runs any read-only host-step preconditions.
+2. **Download and verify release files (binary upgrades and repairs only):**
+   checks floor free space before downloading, takes
+   `monero-linux-x64-vVERSION.tar.bz2` from `/home/vpn/releases` or downloads
+   it over Tor, verifies its pinned SHA-256, extracts only `monerod`, and
+   records the extracted binary's SHA-256. Skipped when Monero is affected only
+   by `host_services` at the same version on a non-repair update.
 3. **Check free space:** counts each filesystem once across staging,
    `/var/lib/monero`, and `/usr/local/bin` (1024 MiB floor plus the staged
-   `monerod` and `vpn` binary sizes). A refusal leaves `monerod` untouched;
-   before host changes begin, staged files are discarded and the update can be
-   canceled.
+   `vpn` binary size and, when upgrading Monero, the staged `monerod` size). A
+   refusal leaves `monerod` untouched; before host changes begin, staged files
+   are discarded and the update can be canceled.
 4. **Prepare services and Stop monero:** records `host_changes_begun` before
    writing `/etc/systemd/system/monerod.service.d/90-vpn-update.conf`
    (`ConditionPathExists=/run/vpn/update-allow-monero` and `Restart=no`),
    reloads systemd, and stops `monerod.service`, requiring `MainPID=0`,
    `ControlPID=0`, `ActiveState=inactive`, and `Result=success`.
-5. **Install new files:** re-verifies the staged `monerod` hash, atomically
+5. **Install new files (binary upgrades and repairs only) and host steps:**
+   when upgrading Monero, re-verifies the staged `monerod` hash, atomically
    replaces `/usr/local/bin/monerod` (mode `0755`), and verifies the installed
    hash. No data directory (`/var/lib/monero`) is copied back, deleted, or
-   restored.
+   restored. Any listed `host_steps` then run in order while affected services
+   are stopped and guarded.
 6. **Start and check monero:** durably records that `monerod` may have run
    before writing `/run/vpn/update-allow-monero`, starts `monerod.service`,
    immediately removes the permit file, and polls loopback RPC `get_info` on
@@ -226,7 +246,7 @@ When Monero is affected, the worker runs the guarded service workflow:
 7. **Finish VPN update:** re-checks the running `monerod` inode, verifies and
    atomically replaces `/usr/local/bin/vpn`, verifies `/usr/local/bin/vpn`,
    removes the temporary systemd guard drop-in, reloads systemd, marks the
-   update complete, and removes staged component files.
+   update complete, and removes any staged component files.
 
 An update does not touch Tor or SSH and does not request a host reboot. A
 `vpnd` still in memory after completion refuses its next request and exits,
@@ -240,14 +260,14 @@ job's folder, makes no other folder there named by a 64 character digest or
 starting with `prepare-`, and needs no review record after Start.
 
 Once `host_changes_begun` is saved (before the first service guard on a Monero
-update, or before replacing `/usr/local/bin/vpn` on a 3-step update),
-cancellation is refused, and completion or repair is required instead. On a
-Monero update, any failure after host changes begin quarantines `monerod`
-(keeps the guard in place and stops `monerod.service`). Because permits live
-under `/run`, a reboot closes the gate so an unverified binary cannot start
-independently of recovery. An uncertain start interrupted by a reboot or
-crash is checked against the surviving process; if absent, the worker records
-`start_interrupted` and requires an explicit Continue/Retry.
+update, or before the first host step or replacing `/usr/local/bin/vpn` on a
+base-only update), cancellation is refused, and completion or repair is required
+instead. On a Monero update, any failure after host changes begin quarantines
+`monerod` (keeps the guard in place and stops `monerod.service`). Because
+permits live under `/run`, a reboot closes the gate so an unverified binary
+cannot start independently of recovery. An uncertain start interrupted by a
+reboot or crash is checked against the surviving process; if absent, the worker
+records `start_interrupted` and requires an explicit Continue/Retry.
 
 A failed update waits for an explicit Retry (or Continue for an interrupted
 start), which uses the same approved release and preserves `may_have_run`
