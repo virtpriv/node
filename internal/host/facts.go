@@ -176,6 +176,9 @@ var facts = []fact{
 	{"firewall.rules", "the firewall's rules are as the install set them", PromiseOnlySSH, AtEnd | AtWatch,
 		"The firewall's rules are not as the install set them.",
 		func(*round) error { return CheckFirewallRules() }},
+	{"ipv6.disabled", "IPv6 is turned off", PromiseOnlySSH, AtEnd | AtWatch,
+		"IPv6 is turned on.",
+		func(*round) error { return CheckIPv6Disabled() }},
 	{"fail2ban.jail", "fail2ban's SSH jail is on as vpn set it", PromiseSSH, AtEnd | AtWatch,
 		"fail2ban's SSH jail is not as vpn set it.",
 		func(r *round) error {

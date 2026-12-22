@@ -142,20 +142,6 @@ func PrepareBaseHost() error {
 	return nil
 }
 
-// DisableIPv6 applies the base appliance IPv4 policy.
-func DisableIPv6() error {
-	content := `# Virtual Private Node turns IPv6 off.
-net.ipv6.conf.all.disable_ipv6 = 1
-net.ipv6.conf.default.disable_ipv6 = 1
-net.ipv6.conf.lo.disable_ipv6 = 1
-`
-	if err := system.WriteFileRoot(
-		paths.DisableIPv6Conf, []byte(content), 0644); err != nil {
-		return err
-	}
-	return system.RunRootSilent("sysctl", "--system")
-}
-
 // nightlyValues are vpn's settings for Debian's nightly job and its
 // unattended-upgrade, in the order vpn's file holds them. Step 10 writes
 // them and CheckNightlyValues asks apt for them.

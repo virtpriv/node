@@ -128,6 +128,9 @@ var repairs = []repair{
 			return "", nil
 		},
 		putBackFirewall},
+	{"ipv6", "Turning IPv6 off", []string{"ipv6.disabled"},
+		func(*round) (string, error) { return ipv6Changed() },
+		DisableIPv6},
 }
 
 // ownFile is a file vpn writes whole, with every text this release writes
