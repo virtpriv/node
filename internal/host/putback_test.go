@@ -35,7 +35,7 @@ func TestPutBackIsOfferedOnlyForVPNsOwnChange(t *testing.T) {
 	var counting sync.Mutex
 	asked := map[string]int{}
 	own := func(id, what string, err error, facts ...string) repair {
-		return repair{id: id, facts: facts, changed: func() (string, error) {
+		return repair{id: id, facts: facts, changed: func(*round) (string, error) {
 			counting.Lock()
 			defer counting.Unlock()
 			asked[id]++
@@ -53,9 +53,10 @@ func TestPutBackIsOfferedOnlyForVPNsOwnChange(t *testing.T) {
 	// One that does not answer in time is not offered and holds up nothing.
 	stuck := make(chan struct{})
 	defer close(stuck)
-	repairs = append(repairs, repair{id: "g", facts: []string{"own"}, changed: func() (string, error) { <-stuck; return "do g", nil }})
-	answers := askSideBySide(list, newRound(AtWatch), time.Minute)
-	offerPutBack(repairs, answers, 300*time.Millisecond)
+	repairs = append(repairs, repair{id: "g", facts: []string{"own"}, changed: func(*round) (string, error) { <-stuck; return "do g", nil }})
+	r := newRound(AtWatch)
+	answers := askSideBySide(list, r, time.Minute)
+	offerPutBack(repairs, answers, r, 300*time.Millisecond)
 	got := map[string][]string{}
 	for _, a := range answers {
 		for _, p := range a.PutBack {
@@ -135,7 +136,7 @@ type standInRepair struct {
 
 func (s *standInRepair) repair(id string, facts ...string) repair {
 	return repair{id: id, name: "step " + id, facts: facts,
-		changed: func() (string, error) { return s.changed, nil },
+		changed: func(*round) (string, error) { return s.changed, nil },
 		undo: func() error {
 			s.undone++
 			if s.undoErr == nil {
@@ -209,7 +210,7 @@ func TestPutBackTriesEveryStepAndAsksAgain(t *testing.T) {
 			t.Fatalf("a write that failed gave %v, want its cause and no word that nothing changed", err)
 		}
 		unread := a.repair("a", "fa")
-		unread.changed = func() (string, error) { return "", boom }
+		unread.changed = func(*round) (string, error) { return "", boom }
 		if _, err := putBack([]repair{unread}, []string{"a"}, standInEach(new([]string)), holds); !errors.Is(err, boom) || !errors.Is(err, ErrNothingChanged) || a.undone != 1 {
 			t.Fatalf("a thing vpn could not read gave %v after %d writes, want its cause and that nothing changed", err, a.undone)
 		}
@@ -387,5 +388,37 @@ func TestSSHFilePutBackWaitsForItsPlace(t *testing.T) {
 	}
 	if _, offer := sshFileFinding(changed, func() error { return cannotRead("", errors.New("no")) }); offer {
 		t.Fatal("offered while vpn could not read which file sshd reads first")
+	}
+}
+
+// offerPutBack reuses the round's cached SSH checks for ssh-reload instead of
+// running sshd or systemctl again in the same read.
+func TestOfferPutBackReusesRoundSSHChecks(t *testing.T) {
+	stands := unread{stands: true, err: errors.New("changed since the load")}
+	var loadedCalls, policyCalls, ownerCalls int
+	r := &round{
+		moment:    AtWatch,
+		sshLoaded: sync.OnceValue(func() error { loadedCalls++; return stands }),
+		sshPolicy: sync.OnceValue(func() error { policyCalls++; return nil }),
+		sshOwner:  sync.OnceValue(func() error { ownerCalls++; return nil }),
+	}
+	list := []fact{
+		{id: "ssh.loaded", at: AtWatch, ask: func(r *round) error { return r.sshLoaded() }},
+		{id: "ssh.policy", at: AtWatch, ask: func(r *round) error { return r.sshPolicy() }},
+		{id: "ssh.owner", at: AtWatch, ask: func(r *round) error { return r.sshOwner() }},
+	}
+	answers := askSideBySide(list, r, time.Minute)
+	var reloadRepair []repair
+	for _, rep := range repairs {
+		if rep.id == "ssh-reload" {
+			reloadRepair = append(reloadRepair, rep)
+		}
+	}
+	offerPutBack(reloadRepair, answers, r, time.Second)
+	if len(answers[0].PutBack) != 1 || answers[0].PutBack[0].ID != "ssh-reload" {
+		t.Fatalf("ssh.loaded offers %+v, want ssh-reload", answers[0].PutBack)
+	}
+	if loadedCalls != 1 || policyCalls != 1 || ownerCalls != 1 {
+		t.Fatalf("calls loaded=%d policy=%d owner=%d, want 1 each", loadedCalls, policyCalls, ownerCalls)
 	}
 }

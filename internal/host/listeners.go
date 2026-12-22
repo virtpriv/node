@@ -20,11 +20,15 @@ var ufwMulticastPorts = map[string]string{"5353": "mDNS", "1900": "SSDP"}
 // install. The firewall drops every other port, so it then asks the kernel
 // which programs listen on the two ports ufw's own rules let in.
 func CheckOnlySSHAnswers() error {
-	obs, err := observeSSHForFirewall()
+	return checkOnlySSHAnswers(observeSSHForFirewall, askAddedRules)
+}
+
+func checkOnlySSHAnswers(observeSSH func() (SSHObservation, error), readAdded func() (string, error)) error {
+	obs, err := observeSSH()
 	if err != nil {
 		return fmt.Errorf("observe SSH ports: %w", err)
 	}
-	if err := checkAddedRules(obs.Ports); err != nil {
+	if err := checkAddedRulesWith(readAdded, obs.Ports); err != nil {
 		return err
 	}
 	out, err := askTool(questionTimeout, "ss", "-Hlnup")
@@ -41,7 +45,11 @@ var askAddedRules = func() (string, error) {
 // checkAddedRules asks ufw for the rules added to it, which must be vpn's
 // SSH rules alone.
 func checkAddedRules(sshPorts []int) error {
-	added, err := askAddedRules()
+	return checkAddedRulesWith(askAddedRules, sshPorts)
+}
+
+func checkAddedRulesWith(readAdded func() (string, error), sshPorts []int) error {
+	added, err := readAdded()
 	if err != nil {
 		return fmt.Errorf("cannot read the firewall's rules: %w", err)
 	}

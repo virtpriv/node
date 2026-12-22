@@ -83,18 +83,44 @@ type FactAnswer struct {
 	PutBack []Repair
 }
 
-// round is one asking of the list. It holds what several facts share.
+// round is one asking of the list. It holds what several facts and Put back's
+// offer checks share, so each underlying tool runs once per read.
 type round struct {
 	moment Moment
 	now    time.Time
-	apt    func() AptBaseline
+
+	aptHost        aptHost
+	apt            func() AptBaseline
+	sshObs         func() (SSHObservation, error)
+	sshContexts    func() ([]sshContextAnswer, error)
+	sshLoaded      func() error
+	sshPolicy      func() error
+	sshOwner       func() error
+	ufwAdded       func() (string, error)
+	journalStorage func() error
+	journalOnDisk  func() error
 	// flag is the restart flag, read once for the fact and for Restart.
 	flag func() (system.RebootFlag, error)
 }
 
 func newRound(m Moment) *round {
-	return &round{moment: m, now: time.Now(), apt: sync.OnceValue(productionAptHost().baseline),
-		flag: sync.OnceValues(system.ReadRebootFlag)}
+	ah := productionAptHost().withCache()
+	sshCtx := sync.OnceValues(readSSHContexts)
+	return &round{
+		moment:         m,
+		now:            time.Now(),
+		aptHost:        ah,
+		apt:            sync.OnceValue(ah.baseline),
+		sshObs:         sync.OnceValues(ObserveInitialSSHState),
+		sshContexts:    sshCtx,
+		sshLoaded:      sync.OnceValue(checkSSHLoaded),
+		sshPolicy:      sync.OnceValue(func() error { return checkSSHKeepsVPNSettings(sshCtx) }),
+		sshOwner:       sync.OnceValue(func() error { return checkSSHOwnerWayIn(sshCtx) }),
+		ufwAdded:       sync.OnceValues(func() (string, error) { return askAddedRules() }),
+		journalStorage: sync.OnceValue(CheckJournalStorage),
+		journalOnDisk:  sync.OnceValue(CheckJournalOnDisk),
+		flag:           sync.OnceValues(system.ReadRebootFlag),
+	}
 }
 
 // fact is one fact with its question. name is its label in the install's
@@ -123,13 +149,13 @@ var facts = []fact{
 		func(r *round) error { return r.apt().Proxy }},
 	{"journal.settings", "system logs can be kept on disk", PromiseSSH, AtStart | AtEnd | AtWatch,
 		"A file keeps the system's logs in memory.",
-		func(*round) error { return CheckJournalStorage() }},
+		func(r *round) error { return r.journalStorage() }},
 	{"tor.settings", "Tor's settings are Debian's own", PromiseOnlySSH, AtStart | AtEnd | AtWatch,
 		"Tor's settings file holds settings of its own.",
 		func(r *round) error { return torSettings(r.moment == AtStart) }},
 	{"ssh.state", "ssh daemon state is observable", PromiseSSH, AtStart | AtEnd | AtWatch,
 		"sshd's settings cannot be read.",
-		func(*round) error { _, err := ObserveInitialSSHState(); return err }},
+		func(r *round) error { _, err := r.sshObs(); return err }},
 	// sshd's order and the vpn account's way in are part of "sshd keeps
 	// vpn's SSH settings" at the install's end, so the end does not ask
 	// them alone. System asks the way in alone, since it stands for
@@ -142,11 +168,11 @@ var facts = []fact{
 			if r.moment == AtStart {
 				return CheckSSHLetsOwnerIn()
 			}
-			return checkSSHOwnerWayIn()
+			return r.sshOwner()
 		}},
 	{"firewall.answers", "only SSH answers from outside the machine", PromiseOnlySSH, AtEnd | AtWatch,
 		"A program answers on a port the firewall lets in.",
-		func(*round) error { return CheckOnlySSHAnswers() }},
+		func(r *round) error { return checkOnlySSHAnswers(r.sshObs, r.ufwAdded) }},
 	{"firewall.rules", "the firewall's rules are as the install set them", PromiseOnlySSH, AtEnd | AtWatch,
 		"The firewall's rules are not as the install set them.",
 		func(*round) error { return CheckFirewallRules() }},
@@ -154,19 +180,19 @@ var facts = []fact{
 		"fail2ban's SSH jail is not as vpn set it.",
 		func(r *round) error {
 			if r.moment == AtWatch {
-				return watchFail2banJail()
+				return watchFail2banJail(r.sshObs)
 			}
-			return CheckFail2banJail()
+			return checkFail2banJail(questionTimeout, r.sshObs)
 		}},
 	{"journal.disk", "system logs are kept on disk", PromiseSSH, AtEnd | AtWatch,
 		"The system's logs are kept in memory.",
-		func(*round) error { return CheckJournalOnDisk() }},
+		func(r *round) error { return r.journalOnDisk() }},
 	{"apt.tor", "apt reaches Debian through Tor only", PromiseFixes, AtEnd | AtWatch,
 		"apt would not reach Debian through Tor.",
-		func(*round) error { return CheckAptThroughTor() }},
+		func(r *round) error { return r.aptHost.verifyAptTor() }},
 	{"apt.nightly", "Debian's nightly job runs with vpn's values", PromiseFixes, AtEnd | AtWatch,
 		"The nightly update's settings are not vpn's.",
-		func(*round) error { return CheckNightlyValues() }},
+		func(r *round) error { return r.aptHost.checkNightlyValues() }},
 	{"sudo", "the vpn account has sudo with its password", PromiseWayIn, AtEnd | AtWatch,
 		"A sudo rule stops the vpn account from becoming root.",
 		func(*round) error { return VerifyOperatorSudo() }},
@@ -179,11 +205,11 @@ var facts = []fact{
 			if r.moment == AtEnd {
 				return VerifyInitialOwnerSSH()
 			}
-			return checkSSHKeepsVPNSettings()
+			return r.sshPolicy()
 		}},
 	{"ssh.loaded", "sshd has loaded its settings files as they are", PromiseSSH, AtWatch,
 		"sshd has not loaded its settings since they changed.",
-		func(*round) error { return checkSSHLoaded() }},
+		func(r *round) error { return r.sshLoaded() }},
 	{"tor.runs", "Tor runs", PromiseFixes, AtWatch,
 		"Tor is stopped. Start it in Services above.",
 		func(*round) error { return checkTorRuns() }},
@@ -295,7 +321,7 @@ func WatchFacts(limit time.Duration) Watch {
 	restart := make(chan Restart, 1)
 	go func() { restart <- readRestart(r) }()
 	answers := askSideBySide(facts, r, limit)
-	offerPutBack(repairs, answers, offerWait)
+	offerPutBack(repairs, answers, r, offerWait)
 	return Watch{Facts: answers, Restart: <-restart}
 }
 

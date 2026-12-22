@@ -41,8 +41,9 @@ type repair struct {
 	facts []string
 	// changed reports whether vpn's own file or state is other than this
 	// release leaves it, as the words that end the card's sentence, "" when
-	// it is not.
-	changed func() (string, error)
+	// it is not. It receives the current round so offer checks can reuse
+	// answers the round's facts already read.
+	changed func(*round) (string, error)
 	// undo writes the file or switches the state back, by the install's own
 	// function for it where one exists. Three of those do more than write:
 	// vpn's SSH file restarts sshd, the jail file restarts fail2ban and
@@ -56,13 +57,13 @@ type repair struct {
 var repairs = []repair{
 	{"apt-files", "Putting back vpn's apt settings",
 		[]string{"apt.sources", "apt.updates", "apt.proxy", "apt.tor", "apt.nightly"},
-		func() (string, error) { return filesChanged("put vpn's apt settings back", vpnAptFiles...) },
+		func(*round) (string, error) { return filesChanged("put vpn's apt settings back", vpnAptFiles...) },
 		func() error {
 			h := productionAptHost()
 			return writeChanged(vpnAptFiles, func(f ownFile) error { return h.putBackAptFile(system.WriteFileRoot, f) })
 		}},
 	{"timers", "Switching the nightly updates on", []string{"apt.updates"},
-		func() (string, error) {
+		func(*round) (string, error) {
 			masked, runtime, off, err := readNightlyUnits()
 			switch {
 			case err != nil:
@@ -80,7 +81,7 @@ var repairs = []repair{
 	// password login on: that never shuts out an owner whose key does not
 	// work, and the owner can switch it off again.
 	{"ssh-file", "Putting back vpn's SSH settings", []string{"ssh.policy"},
-		func() (string, error) {
+		func(*round) (string, error) {
 			_, err := vpnSSHPasswordSetting(paths.SSHDDropIn)
 			switch finding, offer := sshFileFinding(err, CheckSSHReadsVPNFirst); {
 			case offer:
@@ -94,14 +95,18 @@ var repairs = []repair{
 	// Debian's reload asks sshd -t first, so a file sshd refuses fails the
 	// reload and sshd runs on.
 	{"ssh-reload", "Making sshd load its settings", []string{"ssh.loaded"},
-		func() (string, error) {
-			return sshReloadChanged(checkSSHLoaded(), checkSSHKeepsVPNSettings, checkSSHOwnerWayIn)
+		func(r *round) (string, error) {
+			return sshReloadChanged(r.sshLoaded(), r.sshPolicy, r.sshOwner)
 		},
 		func() error { return system.RunRoot("systemctl", "reload", sshdUnit) }},
-	{"fail2ban", "Starting fail2ban with vpn's settings", []string{"fail2ban.jail"}, fail2banChanged, ConfigureFail2ban},
-	{"journal", "Keeping the system's logs on disk", []string{"journal.disk"}, journalChanged, keepJournalOnDisk},
+	{"fail2ban", "Starting fail2ban with vpn's settings", []string{"fail2ban.jail"},
+		func(*round) (string, error) { return fail2banChanged() },
+		ConfigureFail2ban},
+	{"journal", "Keeping the system's logs on disk", []string{"journal.disk"},
+		func(r *round) (string, error) { return journalChanged(r.journalStorage, r.journalOnDisk) },
+		keepJournalOnDisk},
 	{"sudo", "Putting back vpn's sudo rule", []string{"sudo"},
-		func() (string, error) {
+		func(*round) (string, error) {
 			changed, err := sudoRuleChanged(paths.AdminSudoers)
 			if err != nil || !changed {
 				return "", err
@@ -110,8 +115,8 @@ var repairs = []repair{
 		},
 		func() error { return putBackOperatorSudo(paths.AdminSudoers, sudoOutput) }},
 	{"firewall", "Putting back the firewall as vpn set it", []string{"firewall.rules"},
-		func() (string, error) {
-			rules, enable, err := readFirewallPlan()
+		func(r *round) (string, error) {
+			rules, enable, err := readFirewallPlanWith(r.sshObs, r.ufwAdded)
 			switch {
 			case err != nil:
 				return "", err
@@ -367,9 +372,9 @@ func jailPorts(jail string) []int {
 // journalChanged reports vpn's journald file changed, or the journal still
 // in memory. While a file read after vpn's own sets another storage, that
 // file decides and is another's, so there is nothing of vpn's to put back.
-func journalChanged() (string, error) {
+func journalChanged(checkStorage, checkOnDisk func() error) (string, error) {
 	const what = "keep the system's logs on disk"
-	if err := CheckJournalStorage(); isUnread(err) {
+	if err := checkStorage(); isUnread(err) {
 		return "", err
 	} else if err != nil {
 		return "", nil
@@ -377,7 +382,7 @@ func journalChanged() (string, error) {
 	if found, err := filesChanged(what, ownFile{paths.JournaldDropIn, []string{journaldSettings}}); found != "" || err != nil {
 		return found, err
 	}
-	if err := CheckJournalOnDisk(); isUnread(err) {
+	if err := checkOnDisk(); isUnread(err) {
 		return "", err
 	} else if err != nil {
 		return what, nil
@@ -428,7 +433,11 @@ func firewallPlan(status, added, saved string, ports []int) (rules []int, enable
 }
 
 func readFirewallPlan() (rules []int, enable bool, err error) {
-	obs, err := observeSSHForFirewall()
+	return readFirewallPlanWith(observeSSHForFirewall, askAddedRules)
+}
+
+func readFirewallPlanWith(observeSSH func() (SSHObservation, error), readAdded func() (string, error)) (rules []int, enable bool, err error) {
+	obs, err := observeSSH()
 	if err != nil {
 		return nil, false, fmt.Errorf("observe SSH ports: %w", err)
 	}
@@ -436,7 +445,7 @@ func readFirewallPlan() (rules []int, enable bool, err error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("cannot read whether the firewall is on: %w", err)
 	}
-	added, err := askAddedRules()
+	added, err := readAdded()
 	if err != nil {
 		return nil, false, fmt.Errorf("cannot read the firewall's rules: %w", err)
 	}
@@ -475,7 +484,7 @@ const offerWait = 8 * time.Second
 // that answers it and is changed. The things are asked side by side, each
 // once. One that does not answer within wait, or cannot be compared, is not
 // offered.
-func offerPutBack(list []repair, answers []FactAnswer, wait time.Duration) {
+func offerPutBack(list []repair, answers []FactAnswer, r *round, wait time.Duration) {
 	offered := func(a FactAnswer) bool { return a.Answer == DoesNotHold || a.Answer == CannotTell && a.Stands }
 	type found struct {
 		id, what string
@@ -488,7 +497,7 @@ func offerPutBack(list []repair, answers []FactAnswer, wait time.Duration) {
 		}
 		asked++
 		go func() {
-			what, err := p.changed()
+			what, err := p.changed(r)
 			if err != nil {
 				what = ""
 			}
@@ -575,7 +584,7 @@ func putBack(list []repair, ids []string, each func(...steps.Step) []error, ask 
 			return &failure.Failure{Text: p.name + " did not work. The cause is in " + paths.LogFile + ".", Cause: cause}
 		}
 		todo = append(todo, steps.Step{Name: p.name, Run: func(context.Context) error {
-			what, err := p.changed()
+			what, err := p.changed(newRound(AtWatch))
 			if err != nil {
 				return failed(err)
 			}
@@ -587,7 +596,7 @@ func putBack(list []repair, ids []string, each func(...steps.Step) []error, ask 
 			if err := p.undo(); err != nil {
 				return failed(err)
 			}
-			if what, err := p.changed(); err != nil {
+			if what, err := p.changed(newRound(AtWatch)); err != nil {
 				return failed(err)
 			} else if what != "" {
 				return failed(fmt.Errorf("found it changed again right after, so vpn would still %s", what))

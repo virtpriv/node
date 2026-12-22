@@ -25,8 +25,8 @@ import (
 // service list with inline action chips & hotkeys, the Promises card's buttons
 // while it shows any, and the bottom action buttons.
 //
-// Confirmations (svcConfirm, sysConfirm) present as centered floating modals
-// composited over the screen via Lip Gloss v2 Compositor/Layer.
+// Confirmations (svcConfirm, sysConfirm, putBackConfirm) present as centered
+// floating modals composited over the screen via Lip Gloss v2 Compositor/Layer.
 
 const (
 	sysHomeZoneButtons  = 0
@@ -58,10 +58,12 @@ type SystemHomeScreen struct {
 	// before it.
 	cardBtn promiseBtn
 
-	// Confirmed service identity is independent of the cursor.
-	svcConfirm   *servicecontrol.Request
-	sysConfirm   string // "Reboot"
-	modalConfirm bool   // focused button inside the floating modal (false=Cancel, true=Confirm)
+	// Confirmed service identity and Put back steps are snapshotted when the
+	// modal opens so background refreshes cannot alter what Enter confirms.
+	svcConfirm     *servicecontrol.Request
+	sysConfirm     string // "Reboot"
+	putBackConfirm []api.PutBackStep
+	modalConfirm   bool // focused button inside the floating modal (false=Cancel, true=Confirm)
 
 	// Background service action in progress
 	svcPending *serviceAttempt
@@ -127,6 +129,16 @@ func (s *SystemHomeScreen) ActiveModal() *ModalSpec {
 			FocusConfirm: s.modalConfirm,
 		}
 	}
+	if len(s.putBackConfirm) > 0 {
+		return &ModalSpec{
+			Title:        "Put settings back?",
+			Body:         putBackModalBody(s.putBackConfirm),
+			ConfirmLabel: "Put back",
+			CancelLabel:  "Cancel",
+			Danger:       putBackIncludesSSHFile(s.putBackConfirm),
+			FocusConfirm: s.modalConfirm,
+		}
+	}
 	return nil
 }
 
@@ -146,6 +158,12 @@ func (s *SystemHomeScreen) HandleModalAction(confirm bool) (Screen, tea.Cmd) {
 			return s.handleSysConfirm("y")
 		}
 		return s.handleSysConfirm("n")
+	}
+	if len(s.putBackConfirm) > 0 {
+		if confirm {
+			return s.handlePutBackConfirm("y")
+		}
+		return s.handlePutBackConfirm("n")
 	}
 	return s, nil
 }
@@ -236,7 +254,12 @@ func (s *SystemHomeScreen) activateTopButton(btn sysBtn) (Screen, tea.Cmd) {
 func (s *SystemHomeScreen) activatePromiseButton(btn promiseBtn) (Screen, tea.Cmd) {
 	switch btn {
 	case promiseBtnPutBack:
-		return s, s.startPutBack()
+		if s.putBackPending == nil && s.ctx.Status != nil {
+			if steps := app.PutBackSteps(s.ctx.Status.Promises.Value); len(steps) > 0 {
+				s.putBackConfirm = steps
+				s.modalConfirm = false
+			}
+		}
 	case promiseBtnCheckAgain:
 		if !s.ctx.PromisesAsking {
 			return s, requestPromisesCmd
@@ -257,6 +280,9 @@ func (s *SystemHomeScreen) HandleKey(
 	}
 	if s.sysConfirm != "" {
 		return s.handleSysConfirm(keyStr)
+	}
+	if len(s.putBackConfirm) > 0 {
+		return s.handlePutBackConfirm(keyStr)
 	}
 
 	// Block service actions while one is pending
@@ -452,6 +478,18 @@ func (s *SystemHomeScreen) handleSysConfirm(
 		attempt := &rebootAttempt{}
 		s.rebootPending, s.rebootResult = attempt, ""
 		return s, func() tea.Msg { return rebootRequestMsg{owner: s, attempt: attempt} }
+	}
+	return s, nil
+}
+
+func (s *SystemHomeScreen) handlePutBackConfirm(
+	keyStr string,
+) (Screen, tea.Cmd) {
+	steps := s.putBackConfirm
+	s.putBackConfirm = nil
+	s.modalConfirm = false
+	if keyStr == "y" {
+		return s, s.startPutBack(steps)
 	}
 	return s, nil
 }
@@ -927,7 +965,7 @@ func renderSyncBar(pct float64, synchronized bool, width int) string {
 // ── HelpBindings ────────────────────────────────────────
 
 func (s *SystemHomeScreen) HelpBindings() []key.Binding {
-	if s.svcConfirm != nil || s.sysConfirm != "" {
+	if s.svcConfirm != nil || s.sysConfirm != "" || len(s.putBackConfirm) > 0 {
 		return confirmDialogBindings()
 	}
 	if s.focusZone == sysHomeZoneServices {
@@ -1117,24 +1155,24 @@ func promiseButtons(status *statusSnapshot) []promiseBtn {
 		return nil
 	}
 	warnings := app.PromiseWarnings(status.Promises.Value)
-	checkAgain, details, shown := false, false, 0
+	shown := 0
 	for _, p := range promiseHeadlines {
 		if _, ok := promiseLine(warnings, p.promise); ok {
 			shown++
 		}
 	}
-	details = len(warnings) > shown
+	if shown == 0 {
+		return nil
+	}
+	details := len(warnings) > shown
 	for _, f := range warnings {
-		checkAgain = checkAgain || f.Answer == api.FactCannotTell
 		details = details || len(f.Details) > 0
 	}
 	var buttons []promiseBtn
 	if len(app.PutBackSteps(status.Promises.Value)) > 0 {
 		buttons = append(buttons, promiseBtnPutBack)
 	}
-	if checkAgain {
-		buttons = append(buttons, promiseBtnCheckAgain)
-	}
+	buttons = append(buttons, promiseBtnCheckAgain)
 	if details {
 		buttons = append(buttons, promiseBtnDetails)
 	}

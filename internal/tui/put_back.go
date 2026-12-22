@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -61,18 +62,31 @@ func putBackSentence(steps []api.PutBackStep, room int) string {
 	return fmt.Sprintf(lead+"undo the %d changes vpn can undo.", len(steps))
 }
 
-// startPutBack asks vpnd for the job. vpnd looks again at each thing named
-// and writes only what is still changed.
-func (s *SystemHomeScreen) startPutBack() tea.Cmd {
-	if s.putBackPending != nil || s.ctx.Status == nil {
+func putBackIncludesSSHFile(steps []api.PutBackStep) bool {
+	return slices.ContainsFunc(steps, func(s api.PutBackStep) bool { return s.ID == api.PutBackSSHFile })
+}
+
+func putBackModalBody(steps []api.PutBackStep) string {
+	var b strings.Builder
+	b.WriteString("vpn will put back its own settings:")
+	for _, step := range steps {
+		b.WriteString("\n- " + theme.PlainText(step.What))
+	}
+	if putBackIncludesSSHFile(steps) {
+		b.WriteString("\n\nRewriting vpn's SSH settings turns SSH password login back on. You can turn it off again in Settings.")
+	}
+	return b.String()
+}
+
+// startPutBack asks vpnd for the job with the steps the owner confirmed.
+// vpnd looks again at each thing named and writes only what is still changed.
+func (s *SystemHomeScreen) startPutBack(steps []api.PutBackStep) tea.Cmd {
+	if s.putBackPending != nil || len(steps) == 0 {
 		return nil
 	}
-	var ids []string
-	for _, step := range app.PutBackSteps(s.ctx.Status.Promises.Value) {
-		ids = append(ids, step.ID)
-	}
-	if len(ids) == 0 {
-		return nil
+	ids := make([]string, len(steps))
+	for i, step := range steps {
+		ids[i] = step.ID
 	}
 	attempt := &putBackAttempt{steps: ids}
 	s.putBackPending, s.putBackResult = attempt, ""

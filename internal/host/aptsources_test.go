@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/virtpriv/node/internal/paths"
@@ -944,6 +945,47 @@ func TestNightlyValues(t *testing.T) {
 	} {
 		if verdict(lines) == nil {
 			t.Errorf("%s: passed", name)
+		}
+	}
+}
+
+// withCache runs apt-config shell, apt-config dump, and apt-get indextargets at
+// most once across baseline, verifyAptTor, and checkNightlyValues in one round.
+func TestAptHostWithCacheDeduplicatesCalls(t *testing.T) {
+	root := t.TempDir()
+	var mu sync.Mutex
+	calls := map[string]int{}
+	h := aptHost{
+		root: root,
+		run: func(name string, args ...string) (string, error) {
+			key := name
+			if len(args) > 0 {
+				key += " " + args[0]
+			}
+			mu.Lock()
+			calls[key]++
+			mu.Unlock()
+			switch key {
+			case "apt-config shell":
+				return "", nil
+			case "apt-config dump":
+				return strings.Join(vpnNightlyDump, "\n"), nil
+			case "apt-get indextargets":
+				return "URI: " + aptDebianMain + "\nSuite: trixie\nComponent: main\nSourcesEntry: " + paths.AptSources + ":1\n\n" +
+					"URI: " + aptDebianSecurity + "\nSuite: trixie-security\nComponent: main\nSourcesEntry: " + paths.AptSources + ":2\n", nil
+			default:
+				return "", nil
+			}
+		},
+	}.withCache()
+
+	_ = h.baseline()
+	_ = h.verifyAptTor()
+	_ = h.checkNightlyValues()
+
+	for _, want := range []string{"apt-config shell", "apt-config dump", "apt-get indextargets"} {
+		if calls[want] != 1 {
+			t.Errorf("%q ran %d times, want 1", want, calls[want])
 		}
 	}
 }

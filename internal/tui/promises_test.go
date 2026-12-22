@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -72,7 +73,8 @@ func TestPromisesCardShowsOneFactAPromise(t *testing.T) {
 }
 
 // Put back is offered while a warning is a change of vpn's own, Check again
-// while a fact could not be checked, Details while a warning has more to show
+// whenever the card shows any warning (including does-not-hold so manual fixes
+// can be rechecked immediately), and Details while a warning has more to show
 // than its line. A warning the card does not show, behind another of its
 // promise, is reached through Details too.
 func TestPromisesCardButtons(t *testing.T) {
@@ -83,11 +85,11 @@ func TestPromisesCardButtons(t *testing.T) {
 		want  []promiseBtn
 	}{
 		{"holds", []api.PromiseFact{promiseFact(api.PromiseSSH, api.FactHolds, "")}, nil},
-		{"the line says it all", []api.PromiseFact{bare}, nil},
-		{"a finding", []api.PromiseFact{promiseFact(api.PromiseFixes, api.FactDoesNotHold, "found", "words")}, []promiseBtn{promiseBtnDetails}},
+		{"the line says it all", []api.PromiseFact{bare}, []promiseBtn{promiseBtnCheckAgain}},
+		{"a finding", []api.PromiseFact{promiseFact(api.PromiseFixes, api.FactDoesNotHold, "found", "words")}, []promiseBtn{promiseBtnCheckAgain, promiseBtnDetails}},
 		{"could not check", []api.PromiseFact{promiseFact(api.PromiseFixes, api.FactCannotTell, "unknown", "words")}, []promiseBtn{promiseBtnCheckAgain, promiseBtnDetails}},
-		{"a second warning of one promise", []api.PromiseFact{bare, promiseFact(api.PromiseFixes, api.FactDoesNotHold, "bare too")}, []promiseBtn{promiseBtnDetails}},
-		{"vpn's own change", []api.PromiseFact{ownChange(bare, "a")}, []promiseBtn{promiseBtnPutBack}},
+		{"a second warning of one promise", []api.PromiseFact{bare, promiseFact(api.PromiseFixes, api.FactDoesNotHold, "bare too")}, []promiseBtn{promiseBtnCheckAgain, promiseBtnDetails}},
+		{"vpn's own change", []api.PromiseFact{ownChange(bare, "a")}, []promiseBtn{promiseBtnPutBack, promiseBtnCheckAgain}},
 		{"vpn's own change beside a fact not checked", []api.PromiseFact{ownChange(bare, "a"), promiseFact(api.PromiseSSH, api.FactCannotTell, "unknown", "words")},
 			[]promiseBtn{promiseBtnPutBack, promiseBtnCheckAgain, promiseBtnDetails}},
 	} {
@@ -145,10 +147,11 @@ func TestPromisesCardNamesPutBackFirst(t *testing.T) {
 	}
 }
 
-// Put back starts one job with the steps the card's warnings name, each
-// once. A second press starts nothing while it runs. The answers in hand are
-// older than the change from then on, and the facts are read again when it
-// ends. An outcome vpn does not know is not worded as any other.
+// Put back opens a confirmation modal before starting one job with the steps
+// the card's warnings named, each once. A second press starts nothing while it
+// runs. The answers in hand are older than the change from then on, and the
+// facts are read again when it ends. An outcome vpn does not know is not worded
+// as any other.
 func TestPutBackStartsOneJobWithWhatTheCardNames(t *testing.T) {
 	status := promisesStatus(
 		ownChange(promiseFact(api.PromiseFixes, api.FactDoesNotHold, "fixes", "words"), "a", "b"),
@@ -158,12 +161,30 @@ func TestPutBackStartsOneJobWithWhatTheCardNames(t *testing.T) {
 	fake := &fakeJobs{}
 	m.screenCtx.Jobs = fake
 	press(&m, tea.KeyDown)
-	request := press(&m, tea.KeyEnter)
-	if request == nil {
-		t.Fatal("Put back sent nothing")
+	if cmd := press(&m, tea.KeyEnter); cmd != nil {
+		t.Fatal("Put back started without confirmation")
 	}
-	if press(&m, tea.KeyEnter) != nil || fake.calls != 0 {
-		t.Fatal("a second press queued another request before the first was sent")
+	spec := s.ActiveModal()
+	if spec == nil || spec.FocusConfirm || spec.Danger {
+		t.Fatalf("modal spec = %+v, want Cancel focused and non-danger", spec)
+	}
+	for _, want := range []string{"do a", "do b", "do c"} {
+		if !strings.Contains(spec.Body, want) {
+			t.Fatalf("modal body missing %q: %q", want, spec.Body)
+		}
+	}
+	// Cancel closes the modal and starts nothing.
+	if cmd := press(&m, tea.KeyEsc); cmd != nil || s.ActiveModal() != nil || s.putBackPending != nil {
+		t.Fatalf("cancel left modal=%v pending=%v", s.ActiveModal(), s.putBackPending)
+	}
+	// Open again and confirm with 'y'.
+	press(&m, tea.KeyEnter)
+	request := press(&m, 'y')
+	if request == nil {
+		t.Fatal("confirmed Put back sent nothing")
+	}
+	if press(&m, tea.KeyEnter) != nil || s.ActiveModal() != nil || fake.calls != 0 {
+		t.Fatal("a second press opened a modal or queued another request before the first was sent")
 	}
 	msg := request()
 	watch := statusUpdate(&m, msg)
@@ -224,8 +245,8 @@ func TestPutBackStartsOneJobWithWhatTheCardNames(t *testing.T) {
 
 // A read can add Put back to the card under a focus that stood on another
 // button, and take that button away. The focus stays on its button or goes
-// to one that writes nothing, and with none it leaves the card. Enter never
-// starts a put back the owner did not move to.
+// to one that writes nothing, and never slides onto Put back. Enter never
+// opens or starts a put back the owner did not move to.
 func TestCardFocusNeverSlidesOntoPutBack(t *testing.T) {
 	unknown := promiseFact(api.PromiseSSH, api.FactCannotTell, "unknown", "words")
 	own := ownChange(promiseFact(api.PromiseFixes, api.FactDoesNotHold, "found"), "a")
@@ -238,29 +259,100 @@ func TestCardFocusNeverSlidesOntoPutBack(t *testing.T) {
 	if msg := press(&m, tea.KeyEnter)(); msg != (refreshPromisesMsg{}) {
 		t.Fatalf("Enter on Check again sent %T after Put back joined the row", msg)
 	}
-	// Check again goes, Details stays: the focus goes to Details.
-	m.screenCtx.Status = promisesStatus(promiseFact(api.PromiseSSH, api.FactDoesNotHold, "found", "words"), own)
+	// Move focus to Details, then drop Details so only Put back and Check again remain:
+	// focus falls back to Check again, never Put back.
+	press(&m, tea.KeyRight)
 	if open, ok := press(&m, tea.KeyEnter)().(openTabMsg); !ok || open.Kind != tabPromiseDetails {
 		t.Fatalf("Enter sent %+v, want Details", open)
 	}
-	// Only Put back is left: the card has no focus, and Enter starts nothing.
 	m.screenCtx.Status = promisesStatus(own)
-	if s.zone() == sysHomeZoneCard {
-		t.Fatal("the focus slid onto Put back")
+	if s.zone() != sysHomeZoneCard {
+		t.Fatal("focus left the card while Check again is still available")
 	}
-	// The help bar and the screen draw without a focused card button.
-	s.HelpBindings()
-	m.viewMain()
-	if cmd := press(&m, tea.KeyEnter); cmd != nil {
-		if _, started := cmd().(putBackRequestMsg); started || s.putBackPending != nil {
-			t.Fatal("Enter started a put back the owner did not move to")
+	if msg := press(&m, tea.KeyEnter)(); msg != (refreshPromisesMsg{}) || s.ActiveModal() != nil {
+		t.Fatalf("Enter after Details disappeared sent %T (modal=%v), want Check again", msg, s.ActiveModal())
+	}
+	// Card with only Put back (defensive unit check on cardButton): focus leaves the card.
+	if _, ok := s.cardButton([]promiseBtn{promiseBtnPutBack}); ok {
+		t.Fatal("cardButton fell back onto Put back")
+	}
+	// Moving left to Put back is the owner's own choice: Enter opens confirmation, 'y' starts it.
+	press(&m, tea.KeyLeft)
+	if cmd := press(&m, tea.KeyEnter); cmd != nil || s.ActiveModal() == nil {
+		t.Fatalf("Enter on Put back did not open confirmation modal (cmd=%v, modal=%v)", cmd, s.ActiveModal())
+	}
+	if cmd := press(&m, 'y'); cmd == nil || s.putBackPending == nil {
+		t.Fatal("Put back did not start after confirming")
+	}
+}
+
+// Put back's confirmation modal warns before rewriting vpn's SSH settings (which
+// turns SSH password login back on) and runs only the steps shown in the modal
+// even if a background promise poll adds another step before the owner confirms.
+func TestPutBackConfirmWarnsOnSSHAndSnapshotsSteps(t *testing.T) {
+	sshOwn := ownChange(promiseFact(api.PromiseSSH, api.FactDoesNotHold, "ssh changed", "words"), api.PutBackSSHFile)
+	m, s := systemHomeFixture(t, promisesStatus(sshOwn))
+	fake := &fakeJobs{}
+	m.screenCtx.Jobs = fake
+
+	press(&m, tea.KeyDown)
+	press(&m, tea.KeyEnter)
+	spec := s.ActiveModal()
+	if spec == nil || !spec.Danger || !strings.Contains(spec.Body, "SSH password login back on") {
+		t.Fatalf("SSH put-back modal = %+v, want Danger=true and password-login warning", spec)
+	}
+
+	// Background refresh adds a second repair while the modal is open.
+	m.screenCtx.Status = promisesStatus(sshOwn, ownChange(promiseFact(api.PromiseFixes, api.FactDoesNotHold, "apt"), "apt-files"))
+	// Move focus from Cancel to Put back and confirm with Enter.
+	press(&m, tea.KeyRight)
+	req := press(&m, tea.KeyEnter)
+	if req == nil {
+		t.Fatal("Enter on Confirm did not start Put back")
+	}
+	statusUpdate(&m, req())
+	if fake.calls != 1 {
+		t.Fatalf("started %d jobs, want 1", fake.calls)
+	}
+	if got := fake.params[0].(api.PutBackParams).Steps; !slices.Equal(got, []string{api.PutBackSSHFile}) {
+		t.Fatalf("confirmed steps %q, want only snapshotted [%s]", got, api.PutBackSSHFile)
+	}
+}
+
+// PromiseDetailsScreen shows when the promises were last checked, along with
+// stale and in-flight checking states.
+func TestPromiseDetailsShowsLastCheckTimestamp(t *testing.T) {
+	when := time.Date(2026, 12, 21, 15, 4, 0, 0, time.UTC)
+
+	check := func(name string, ctx *ScreenContext, want string) {
+		t.Helper()
+		scr := &PromiseDetailsScreen{ctx: ctx}
+		out := ansi.Strip(scr.View(80, 24))
+		if !strings.Contains(out, want) {
+			t.Errorf("%s: view did not contain %q\n%s", name, want, out)
 		}
 	}
-	// Moving down to the card is the owner's own choice of its first button.
-	press(&m, tea.KeyDown)
-	if cmd := press(&m, tea.KeyEnter); cmd == nil || s.putBackPending == nil {
-		t.Fatal("Put back did not start after the owner moved to it")
+
+	check("unknown idle", &ScreenContext{Status: &app.StatusSnapshot{}}, "No check completed yet")
+	check("unknown checking", &ScreenContext{Status: &app.StatusSnapshot{}, PromisesAsking: true}, "Checking security and configuration promises...")
+
+	fresh := &app.StatusSnapshot{
+		Promises: app.Observation[api.PromiseFacts]{
+			Value:      api.PromiseFacts{Facts: []api.PromiseFact{promiseFact(api.PromiseSSH, api.FactDoesNotHold, "bad", "detail")}},
+			ObservedAt: when,
+		},
 	}
+	check("fresh", &ScreenContext{Status: fresh}, "Last checked 2026-12-21 15:04 UTC")
+
+	stale := &app.StatusSnapshot{
+		Promises: app.Observation[api.PromiseFacts]{
+			Value:      fresh.Promises.Value,
+			ObservedAt: when,
+			Err:        errors.New("vpnd offline"),
+		},
+	}
+	check("stale", &ScreenContext{Status: stale}, "Last checked 2026-12-21 15:04 UTC (stale)")
+	check("stale checking", &ScreenContext{Status: stale, PromisesAsking: true}, "Last checked 2026-12-21 15:04 UTC (stale) — checking...")
 }
 
 // A TUI opened while a Put back runs watches it. A finished one is not put
