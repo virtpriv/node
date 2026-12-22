@@ -145,6 +145,27 @@ func TestReleaseRefusesInvalidPlanOrCompilerBeforeBuilding(t *testing.T) {
 	}
 }
 
+func TestReleaseAcceptsImplementedHostStepPlan(t *testing.T) {
+	dir := releaseFixture(t, "0.7.1")
+	m := planFixture("0.7.1")
+	m.HostSteps = []string{"fail2ban-ssh-normal-mode"}
+	path, plan := writePlan(t, m)
+	if err := run([]string{"-sign", "0.7.1", path}); err != nil {
+		t.Fatalf("release rejected implemented host step: %v", err)
+	}
+	assets, err := release.AssetsFor("0.7.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extracted := filepath.Join(dir, "extracted")
+	if err := host.ExtractUpdateArchive(filepath.Join(dir, "release", "0.7.1", assets.Archive), extracted, map[string]string{"update.json": "update.json"}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(readFile(t, filepath.Join(extracted, "update.json")), plan) {
+		t.Fatal("packaged plan with host_steps differs from reviewed bytes")
+	}
+}
+
 func TestReleaseSignRefusesMissingRepositoryKeyBeforeBuilding(t *testing.T) {
 	dir := releaseFixture(t, "0.7.1")
 	if err := os.Remove(releaseKeyFile); err != nil {

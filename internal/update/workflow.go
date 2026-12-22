@@ -19,18 +19,20 @@ type workflowOps struct {
 	// check reads whether the node is still the one the owner reviewed the
 	// update for (and whether each affected service runs its installed
 	// executable). It changes nothing.
-	check      func(*job) error
-	stage      func(*job) error
-	capacity   func(*job) error
-	discard    func(*job) error
-	guard      func([]protocol.Component) error
-	stop       func(protocol.Component) error
-	install    func(*job) error
-	start      func(protocol.Component) error
-	running    func(protocol.Component) error
-	health     func(*job, protocol.Component) error
-	commit     func(*job) error
-	quarantine func([]protocol.Component) error
+	check         func(*job) error
+	stage         func(*job) error
+	capacity      func(*job) error
+	discard       func(*job) error
+	guard         func([]protocol.Component) error
+	stop          func(protocol.Component) error
+	install       func(*job) error
+	hostStepTitle func(string) string
+	runHostStep   func(string) error
+	start         func(protocol.Component) error
+	running       func(protocol.Component) error
+	health        func(*job, protocol.Component) error
+	commit        func(*job) error
+	quarantine    func([]protocol.Component) error
 }
 
 var now = time.Now
@@ -49,15 +51,28 @@ const (
 func stopStep(c protocol.Component) string  { return "Stop " + string(c) }
 func startStep(c protocol.Component) string { return "Start and check " + string(c) }
 
-func stepList(affected []protocol.Component) []string {
+func stepList(affected []protocol.Component, hasBinaries bool, hostStepIDs []string, titleOf func(string) string) []string {
 	if len(affected) == 0 {
-		return []string{stepCheckNode, stepSpace, stepFinish}
+		steps := []string{stepCheckNode, stepSpace}
+		for _, id := range hostStepIDs {
+			steps = append(steps, titleOf(id))
+		}
+		return append(steps, stepFinish)
 	}
-	steps := []string{stepCheckNode, stepDownload, stepSpace, stepPrepare}
+	steps := []string{stepCheckNode}
+	if hasBinaries {
+		steps = append(steps, stepDownload)
+	}
+	steps = append(steps, stepSpace, stepPrepare)
 	for _, c := range slices.Backward(affected) {
 		steps = append(steps, stopStep(c))
 	}
-	steps = append(steps, stepInstall)
+	if hasBinaries {
+		steps = append(steps, stepInstall)
+	}
+	for _, id := range hostStepIDs {
+		steps = append(steps, titleOf(id))
+	}
 	for _, c := range affected {
 		steps = append(steps, startStep(c))
 	}
@@ -96,6 +111,26 @@ func runJob(j *job, ops workflowOps) error {
 		return nil
 	}
 	affected := j.Affected
+	planHostSteps := j.Review.Manifest.HostSteps
+	hasBinaries := len(binaryUpdates(j)) > 0
+	titleOf := ops.hostStepTitle
+	if titleOf == nil {
+		titleOf = hostStepTitle
+	}
+	execHostStep := func(id string) error {
+		if ops.runHostStep == nil {
+			return fmt.Errorf("this worker has no runner for host step %q", id)
+		}
+		return ops.runHostStep(id)
+	}
+	allHostStepsDone := func() bool {
+		for _, id := range planHostSteps {
+			if !j.Completed[hostStepKey(id)] {
+				return false
+			}
+		}
+		return true
+	}
 	// mark makes step the one in progress. A step that begins gets its start
 	// and a journal line, the step in progress before it ends then, and the
 	// steps after it have not begun. Steps before it keep their times, also
@@ -134,7 +169,7 @@ func runJob(j *job, ops workflowOps) error {
 		mark(listed)
 		return ops.save(j)
 	}
-	if steps := stepList(affected); !slices.Equal(steps, j.Steps) {
+	if steps := stepList(affected, hasBinaries, planHostSteps, titleOf); !slices.Equal(steps, j.Steps) {
 		j.Steps, j.StepNumber, j.StepStarts, j.StepEnds = steps, 0, nil, nil
 		mark(steps[0])
 	}
@@ -171,9 +206,16 @@ func runJob(j *job, ops workflowOps) error {
 			if n := j.StepNumber; n >= 1 && n <= len(j.StepEnds) {
 				j.StepEnds[n-1] = time.Time{}
 			}
-			j.Phase = "accepted"
+			switch {
+			case len(planHostSteps) == 0 || !j.HostChanges:
+				j.Phase = "accepted"
+			case allHostStepsDone():
+				j.Phase = "committing"
+			default:
+				j.Phase = "installing"
+			}
 		}
-		if j.Phase != "committing" {
+		if j.Phase == "accepted" {
 			if err := publish("accepted", stepCheckNode, stepCheckNode); err != nil {
 				return err
 			}
@@ -187,6 +229,31 @@ func runJob(j *job, ops workflowOps) error {
 				return refuse(err)
 			}
 			j.HostChanges = true
+			if len(planHostSteps) > 0 {
+				j.Phase = "installing"
+			} else if err := publish("committing", stepFinish, stepFinish); err != nil {
+				return err
+			}
+		}
+		if j.Phase == "installing" {
+			for _, id := range planHostSteps {
+				if j.Completed[hostStepKey(id)] {
+					continue
+				}
+				title := titleOf(id)
+				if err := publish("installing", title, title); err != nil {
+					return err
+				}
+				if err := execHostStep(id); err != nil {
+					return fail(err)
+				}
+				j.Completed[hostStepKey(id)] = true
+			}
+			if err := publish("committing", stepFinish, stepFinish); err != nil {
+				return err
+			}
+		}
+		if j.StepNumber != len(j.Steps) || j.StepNumber > len(j.StepStarts) || j.StepStarts[j.StepNumber-1].IsZero() {
 			if err := publish("committing", stepFinish, stepFinish); err != nil {
 				return err
 			}
@@ -213,7 +280,7 @@ func runJob(j *job, ops workflowOps) error {
 		if err == nil {
 			return nil
 		}
-		if j.Completed["staged"] && j.HostChanges {
+		if !hasBinaries || (j.Completed["staged"] && j.HostChanges) {
 			return refuse(err)
 		}
 		delete(j.Completed, "staged")
@@ -231,7 +298,7 @@ func runJob(j *job, ops workflowOps) error {
 			j.StepEnds[n-1] = time.Time{}
 		}
 		j.Phase = "accepted"
-		if j.Completed["staged"] {
+		if j.Completed["staged"] || (!hasBinaries && j.HostChanges) {
 			j.Phase = "installing"
 		}
 	}
@@ -248,27 +315,42 @@ func runJob(j *job, ops workflowOps) error {
 			return refuse(err)
 		}
 	}
-	if !j.Completed["staged"] {
-		if err := publish("staging", stepDownload, stepDownload); err != nil {
-			return err
+	if hasBinaries {
+		if !j.Completed["staged"] {
+			if err := publish("staging", stepDownload, stepDownload); err != nil {
+				return err
+			}
+			// Staging touches no service, so its failure never quarantines, even
+			// in a repair job that starts with host changes already begun.
+			if err := ops.stage(j); err != nil {
+				return refuse(err)
+			}
+			if err := checkSpace(); err != nil {
+				return err
+			}
+			j.Completed["staged"] = true
+			if err := publish("installing", "Prepare service changes", stepPrepare); err != nil {
+				return err
+			}
+		} else if j.Phase == "installing" {
+			// A resumed or retried installation checks again before it stops
+			// anything.
+			if err := checkSpace(); err != nil {
+				return err
+			}
 		}
-		// Staging touches no service, so its failure never quarantines, even
-		// in a repair job that starts with host changes already begun.
-		if err := ops.stage(j); err != nil {
-			return refuse(err)
-		}
-		if err := checkSpace(); err != nil {
-			return err
-		}
-		j.Completed["staged"] = true
-		if err := publish("installing", "Prepare service changes", stepPrepare); err != nil {
-			return err
-		}
-	} else if j.Phase == "installing" {
-		// A resumed or retried installation checks again before it stops
-		// anything.
-		if err := checkSpace(); err != nil {
-			return err
+	} else {
+		if j.Phase == "accepted" {
+			if err := checkSpace(); err != nil {
+				return err
+			}
+			if err := publish("installing", "Prepare service changes", stepPrepare); err != nil {
+				return err
+			}
+		} else if j.Phase == "installing" {
+			if err := checkSpace(); err != nil {
+				return err
+			}
 		}
 	}
 	if j.Phase == "installing" {
@@ -294,13 +376,28 @@ func runJob(j *job, ops workflowOps) error {
 				return fail(err)
 			}
 		}
-		if err := publish("installing", stepInstall, stepInstall); err != nil {
-			return err
+		lastInstallStep := stopStep(stopOrder[len(stopOrder)-1])
+		if hasBinaries {
+			if err := publish("installing", stepInstall, stepInstall); err != nil {
+				return err
+			}
+			if err := ops.install(j); err != nil {
+				return fail(err)
+			}
+			lastInstallStep = stepInstall
 		}
-		if err := ops.install(j); err != nil {
-			return fail(err)
+		for _, id := range planHostSteps {
+			title := titleOf(id)
+			if err := publish("installing", title, title); err != nil {
+				return err
+			}
+			if err := execHostStep(id); err != nil {
+				return fail(err)
+			}
+			j.Completed[hostStepKey(id)] = true
+			lastInstallStep = title
 		}
-		if err := publish("starting", "Start updated services", stepInstall); err != nil {
+		if err := publish("starting", "Start updated services", lastInstallStep); err != nil {
 			return err
 		}
 	}
@@ -349,9 +446,11 @@ func runJob(j *job, ops workflowOps) error {
 	if err := publish("complete", "Update complete", stepFinish); err != nil {
 		return err
 	}
-	// Leftover downloads only cost space. They cannot fail a finished update.
-	if err := ops.discard(j); err != nil {
-		fmt.Fprintln(os.Stderr, "remove staged update files:", err)
+	if hasBinaries {
+		// Leftover downloads only cost space. They cannot fail a finished update.
+		if err := ops.discard(j); err != nil {
+			fmt.Fprintln(os.Stderr, "remove staged update files:", err)
+		}
 	}
 	return nil
 }

@@ -283,6 +283,50 @@ func ConfigureFail2ban() error {
 	return runFail2banCommand("systemctl", "restart", "fail2ban")
 }
 
+// MigrateFail2banNormalMode converges /etc/fail2ban/jail.local to this
+// release's normal-mode SSH jail, ensures fail2ban is enabled and running, and
+// verifies fail2ban enforces the jail. It is repeat-safe: when the jail file
+// already matches this release's template for sshd's observed ports,
+// fail2ban.service is active, and the live jail passes verification, it
+// returns without rewriting or restarting fail2ban.
+func MigrateFail2banNormalMode() error {
+	return migrateFail2banNormalMode(
+		observeSSHForFail2ban,
+		func() ([]byte, error) { return os.ReadFile(paths.Fail2banJail) },
+		func() (bool, error) { return system.ReadServiceActive(context.Background(), "fail2ban.service") },
+		fail2banVerdict,
+		ConfigureFail2ban,
+		CheckFail2banJail,
+	)
+}
+
+func migrateFail2banNormalMode(
+	observeSSH func() (SSHObservation, error),
+	readJail func() ([]byte, error),
+	isActive func() (bool, error),
+	verdictOnce func([]int) error,
+	configure func() error,
+	verify func() error,
+) error {
+	obs, err := observeSSH()
+	if err != nil {
+		return fmt.Errorf("observe SSH ports before fail2ban migration: %w", err)
+	}
+	data, err := readJail()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", paths.Fail2banJail, err)
+	}
+	if err == nil && string(data) == fail2banJail(obs.Ports) {
+		if active, err := isActive(); err == nil && active && verdictOnce(obs.Ports) == nil {
+			return nil
+		}
+	}
+	if err := configure(); err != nil {
+		return err
+	}
+	return verify()
+}
+
 // fail2banValues are the jail's values fail2ban's server is asked for, as
 // fail2banJail sets them.
 var fail2banValues = []struct{ name, want string }{

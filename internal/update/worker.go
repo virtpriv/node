@@ -67,7 +67,10 @@ func RunWorker(version string) error {
 			if err := checkConfig(j, loadCfg, paths.ConfigFile); err != nil {
 				return err
 			}
-			return observeServices(j, host.CheckUpdateProcess)
+			if err := observeServices(j, host.CheckUpdateProcess); err != nil {
+				return err
+			}
+			return checkHostSteps(j.Review.Manifest.HostSteps, hostSteps)
 		},
 		stage: func(j *job) error { return stageJob(j) },
 		capacity: func(j *job) error {
@@ -77,13 +80,15 @@ func RunWorker(version string) error {
 			}
 			return checkSpaceNeeds(needs, observeSpace)
 		},
-		discard: func(j *job) error { return discardStaged(Root, j) },
-		guard:   host.GuardUpdateServices,
-		stop:    host.StopUpdateService,
-		install: func(j *job) error { return installJob(j) },
-		start:   host.StartUpdateService,
-		running: host.CheckUpdateProcess,
-		health:  func(j *job, c protocol.Component) error { return waitHealth(j, c) },
+		discard:       func(j *job) error { return discardStaged(Root, j) },
+		guard:         host.GuardUpdateServices,
+		stop:          host.StopUpdateService,
+		install:       func(j *job) error { return installJob(j) },
+		hostStepTitle: hostStepTitle,
+		runHostStep:   func(id string) error { return runHostStep(id, hostSteps) },
+		start:         host.StartUpdateService,
+		running:       host.CheckUpdateProcess,
+		health:        func(j *job, c protocol.Component) error { return waitHealth(j, c) },
 		commit: func(j *job) error {
 			return commitJob(Root, paths.BinaryPath, j, host.CheckUpdateProcess, host.ReleaseUpdateGuards)
 		},
@@ -266,10 +271,24 @@ func dataDir(c protocol.Component) string {
 	return ""
 }
 
+// binaryUpdates returns the affected components whose upstream binaries must
+// be downloaded and installed. A component affected only by host_services
+// (same version on a non-repair update) is guarded, stopped, started, and
+// checked without redownloading its archive.
+func binaryUpdates(j *job) []protocol.Component {
+	var out []protocol.Component
+	for _, c := range j.Affected {
+		if j.Previous != "" || j.Review.Source.Get(c) != j.Review.Manifest.Artifact(c).Version {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func floorNeeds(root, binaryDir string, j *job) []spaceNeed {
 	floor := uint64(j.Review.Manifest.MinimumFreeMiB) << 20
 	needs := []spaceNeed{{path: root, floor: floor}, {path: binaryDir, floor: 1024 << 20}}
-	if len(j.Affected) > 0 && binaryDir != installDir {
+	if len(binaryUpdates(j)) > 0 && binaryDir != installDir {
 		needs = append(needs, spaceNeed{path: installDir, floor: 1024 << 20})
 	}
 	for _, c := range j.Affected {
@@ -362,13 +381,17 @@ func discardStaged(root string, j *job) error {
 }
 
 func stageJob(j *job) error {
+	binaries := binaryUpdates(j)
+	if len(binaries) == 0 {
+		return nil
+	}
 	// Refuse early, before downloading anything.
 	if err := checkSpaceNeeds(floorNeeds(Root, filepath.Dir(paths.BinaryPath), j), observeSpace); err != nil {
 		return err
 	}
-	// Every affected component is staged again, so earlier entries are stale.
+	// Every upgraded component is staged again, so earlier entries are stale.
 	clear(j.BinaryHashes)
-	for _, c := range j.Affected {
+	for _, c := range binaries {
 		j.Step = "Download and verify " + string(c)
 		if err := saveJob(Root, j); err != nil {
 			return err
@@ -386,8 +409,9 @@ func stageJob(j *job) error {
 }
 
 func installJob(j *job) error {
+	binaries := binaryUpdates(j)
 	// Verify every staged member before replacing the first installed member.
-	for _, c := range j.Affected {
+	for _, c := range binaries {
 		_, required, err := host.UpdateArchive(c, j.Review.Manifest.Artifact(c).Version)
 		if err != nil {
 			return err
@@ -405,7 +429,7 @@ func installJob(j *job) error {
 			}
 		}
 	}
-	for _, c := range j.Affected {
+	for _, c := range binaries {
 		for _, name := range host.UpdateBinaryNames(c) {
 			if _, ok := j.BinaryHashes[name]; !ok {
 				continue
@@ -456,8 +480,5 @@ func ValidateBuild(m protocol.Manifest, version string) error {
 	if m.Monero.SHA256 != component.MoneroArchiveSHA256 {
 		return errors.New("release plan archive hashes differ from this VPN build's pinned hashes")
 	}
-	if len(m.HostSteps) > 0 {
-		return fmt.Errorf("this worker does not implement host step %q", m.HostSteps[0])
-	}
-	return nil
+	return validateHostSteps(m)
 }

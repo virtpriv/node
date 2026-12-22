@@ -51,17 +51,18 @@ func moneroWorkflowFixture() *job {
 // workflowHarness runs the worker's steps against real files for the record
 // and the program, and stand-ins for host service and storage boundaries.
 type workflowHarness struct {
-	t             *testing.T
-	root          string
-	binary        string
-	events        []string
-	running       map[protocol.Component]bool
-	interrupt     string
-	after         bool
-	failure       string
-	failWith      error
-	absentReason  error
-	quarantineErr error
+	t              *testing.T
+	root           string
+	binary         string
+	events         []string
+	running        map[protocol.Component]bool
+	interrupt      string
+	after          bool
+	failure        string
+	failWith       error
+	absentReason   error
+	quarantineErr  error
+	hostStepTitles map[string]string
 	// crash, when set, is asked after each durable save whether power is lost.
 	crash func(*job) bool
 	// seen, when set, is told each event before it happens.
@@ -147,6 +148,18 @@ func (h *workflowHarness) ops() workflowOps {
 			return h.effect("stop:"+string(c), func() error { h.running[c] = false; return nil })
 		},
 		install: func(*job) error { return h.effect("install", nil) },
+		hostStepTitle: func(id string) string {
+			if title, ok := h.hostStepTitles[id]; ok {
+				return title
+			}
+			return hostStepTitle(id)
+		},
+		runHostStep: func(id string) error {
+			if !h.reload().HostChanges {
+				h.t.Fatal("ran host step before saving HostChanges")
+			}
+			return h.effect("host:"+id, nil)
+		},
 		start: func(c protocol.Component) error {
 			j := h.reload()
 			if !j.Started[c] || !j.MayHaveRun[c] {
@@ -836,4 +849,248 @@ func TestMoneroFailedCleanupDoesNotUndoCompletion(t *testing.T) {
 	if err := runJob(j, h.ops()); err != nil || h.reload().Phase != "complete" {
 		t.Fatal("leftover downloads failed a completed update", err)
 	}
+}
+
+func TestVPNOnlyUpdateWithHostSteps(t *testing.T) {
+	j := workflowFixture()
+	j.Review.Manifest.HostSteps = []string{"fail2ban-ssh-normal-mode"}
+	h := newHarness(t, j)
+	if err := runJob(j, h.ops()); err != nil {
+		t.Fatal(err)
+	}
+	wantEvents := []string{"check", "capacity", "host:fail2ban-ssh-normal-mode", "commit"}
+	if !slices.Equal(h.events, wantEvents) {
+		t.Fatalf("events = %v, want %v", h.events, wantEvents)
+	}
+	saved := h.reload()
+	wantSteps := []string{stepCheckNode, stepSpace, "Update fail2ban SSH settings", stepFinish}
+	if !slices.Equal(saved.Steps, wantSteps) {
+		t.Fatalf("steps = %v, want %v", saved.Steps, wantSteps)
+	}
+	if saved.Phase != "complete" || !saved.HostChanges || !saved.Completed[hostStepKey("fail2ban-ssh-normal-mode")] {
+		t.Fatalf("unexpected saved job: %+v", saved)
+	}
+	if h.installed() != "new VPN" {
+		t.Fatalf("installed = %q, want new VPN", h.installed())
+	}
+	for i := range saved.Steps {
+		if saved.StepStarts[i].IsZero() || saved.StepEnds[i].IsZero() {
+			t.Fatalf("step %d (%s) missing timestamps: start=%v end=%v", i, saved.Steps[i], saved.StepStarts[i], saved.StepEnds[i])
+		}
+	}
+}
+
+func TestVPNOnlyHostStepFailureRetryAndCrashRecovery(t *testing.T) {
+	t.Run("pre-check refusal stays cancellable and skips host step", func(t *testing.T) {
+		j := workflowFixture()
+		j.Review.Manifest.HostSteps = []string{"fail2ban-ssh-normal-mode"}
+		h := newHarness(t, j)
+		h.failure = "check"
+		if runJob(j, h.ops()) == nil {
+			t.Fatal("accepted failing pre-check")
+		}
+		saved := h.reload()
+		if saved.HostChanges || slices.Contains(h.events, "host:fail2ban-ssh-normal-mode") {
+			t.Fatalf("pre-check refusal mutated host: hostChanges=%v events=%v", saved.HostChanges, h.events)
+		}
+		if err := cancelUpdate(h.root, j.Review.Digest); err != nil {
+			t.Fatalf("pre-check refusal could not be canceled: %v", err)
+		}
+	})
+
+	t.Run("second host step failure refuses cancel and retry skips completed first step", func(t *testing.T) {
+		j := workflowFixture()
+		j.Review.Manifest.HostSteps = []string{"step-a", "step-b"}
+		h := newHarness(t, j)
+		h.hostStepTitles = map[string]string{"step-a": "Host step A", "step-b": "Host step B"}
+		h.failure = "host:step-b"
+		if runJob(j, h.ops()) == nil {
+			t.Fatal("ignored host step failure")
+		}
+		saved := h.reload()
+		if !saved.HostChanges || !saved.Completed[hostStepKey("step-a")] || saved.Completed[hostStepKey("step-b")] {
+			t.Fatalf("unexpected state after host step failure: %+v", saved)
+		}
+		if cancelUpdate(h.root, j.Review.Digest) == nil {
+			t.Fatal("allowed Cancel after host changes began")
+		}
+		stepAStart, stepAEnd := saved.StepStarts[2], saved.StepEnds[2]
+		if stepAStart.IsZero() || stepAEnd.IsZero() {
+			t.Fatalf("completed step-a missing timestamps: start=%v end=%v", stepAStart, stepAEnd)
+		}
+		if err := retryUpdate(h.root, j.Review.Digest); err != nil {
+			t.Fatal(err)
+		}
+		h.events, h.failure = nil, ""
+		if err := runJob(h.reload(), h.ops()); err != nil {
+			t.Fatal(err)
+		}
+		wantEvents := []string{"host:step-b", "commit"}
+		if !slices.Equal(h.events, wantEvents) {
+			t.Fatalf("retry events = %v, want %v", h.events, wantEvents)
+		}
+		done := h.reload()
+		if done.Phase != "complete" || !done.StepStarts[2].Equal(stepAStart) || !done.StepEnds[2].Equal(stepAEnd) {
+			t.Fatalf("retry did not complete cleanly or lost step-a timestamps: %+v", done)
+		}
+	})
+
+	t.Run("commit failure after host step retries commit directly", func(t *testing.T) {
+		j := workflowFixture()
+		j.Review.Manifest.HostSteps = []string{"fail2ban-ssh-normal-mode"}
+		h := newHarness(t, j)
+		h.failure = "commit"
+		if runJob(j, h.ops()) == nil {
+			t.Fatal("ignored commit failure")
+		}
+		if err := retryUpdate(h.root, j.Review.Digest); err != nil {
+			t.Fatal(err)
+		}
+		h.events, h.failure = nil, ""
+		if err := runJob(h.reload(), h.ops()); err != nil {
+			t.Fatal(err)
+		}
+		wantEvents := []string{"commit"}
+		if !slices.Equal(h.events, wantEvents) {
+			t.Fatalf("retry events = %v, want %v", h.events, wantEvents)
+		}
+		if h.reload().Phase != "complete" || h.installed() != "new VPN" {
+			t.Fatal("retry did not finish commit")
+		}
+	})
+
+	for _, after := range []bool{false, true} {
+		name := "power loss before host step resumes cleanly"
+		if after {
+			name = "power loss after host step resumes cleanly"
+		}
+		t.Run(name, func(t *testing.T) {
+			j := workflowFixture()
+			j.Review.Manifest.HostSteps = []string{"fail2ban-ssh-normal-mode"}
+			h := newHarness(t, j)
+			h.interrupt, h.after = "host:fail2ban-ssh-normal-mode", after
+			runInterrupted(t, j, h.ops())
+			h.interrupt = ""
+			if err := runJob(h.reload(), h.ops()); err != nil {
+				t.Fatal(err)
+			}
+			if h.reload().Phase != "complete" || h.installed() != "new VPN" {
+				t.Fatal("resumed worker did not finish update")
+			}
+		})
+	}
+}
+
+func TestMoneroUpdateWithHostStepAndBinaryUpgrade(t *testing.T) {
+	j := moneroWorkflowFixture()
+	j.Review.Manifest.HostSteps = []string{"fail2ban-ssh-normal-mode"}
+	h := newHarness(t, j)
+	if err := runJob(j, h.ops()); err != nil {
+		t.Fatal(err)
+	}
+	wantEvents := []string{
+		"check", "stage", "capacity", "guard", "stop:monero", "install",
+		"host:fail2ban-ssh-normal-mode", "start:monero", "health:monero", "commit", "discard",
+	}
+	if !slices.Equal(h.events, wantEvents) {
+		t.Fatalf("events = %v, want %v", h.events, wantEvents)
+	}
+	wantSteps := []string{
+		stepCheckNode, stepDownload, stepSpace, stepPrepare,
+		stopStep(protocol.Monero), stepInstall, "Update fail2ban SSH settings",
+		startStep(protocol.Monero), stepFinish,
+	}
+	if !slices.Equal(h.reload().Steps, wantSteps) {
+		t.Fatalf("steps = %v, want %v", h.reload().Steps, wantSteps)
+	}
+}
+
+func TestHostServicesWithoutBinaryDownload(t *testing.T) {
+	fixture := func() *job {
+		j := moneroWorkflowFixture()
+		j.Review.Source.Monero = component.MoneroVersion
+		j.Review.Manifest.Sources = []protocol.Versions{j.Review.Source}
+		j.Review.Manifest.HostSteps = []string{"monero-config"}
+		j.Review.Manifest.HostServices = []protocol.Component{protocol.Monero}
+		j.Affected = j.Review.Manifest.Affected(j.Review.Source)
+		return j
+	}
+
+	t.Run("runs guarded stop, host step, start, and commit without staging or installing binaries", func(t *testing.T) {
+		j := fixture()
+		h := newHarness(t, j)
+		h.hostStepTitles = map[string]string{"monero-config": "Update Monero settings"}
+		if err := runJob(j, h.ops()); err != nil {
+			t.Fatal(err)
+		}
+		wantEvents := []string{
+			"check", "capacity", "guard", "stop:monero", "host:monero-config",
+			"start:monero", "health:monero", "commit",
+		}
+		if !slices.Equal(h.events, wantEvents) {
+			t.Fatalf("events = %v, want %v", h.events, wantEvents)
+		}
+		wantSteps := []string{
+			stepCheckNode, stepSpace, stepPrepare, stopStep(protocol.Monero),
+			"Update Monero settings", startStep(protocol.Monero), stepFinish,
+		}
+		if !slices.Equal(h.reload().Steps, wantSteps) {
+			t.Fatalf("steps = %v, want %v", h.reload().Steps, wantSteps)
+		}
+		if h.reload().Phase != "complete" || !h.running[protocol.Monero] || h.installed() != "new VPN" {
+			t.Fatal("host_services update did not complete cleanly")
+		}
+	})
+
+	t.Run("host step failure quarantines service and retry finishes without binary download", func(t *testing.T) {
+		j := fixture()
+		h := newHarness(t, j)
+		h.hostStepTitles = map[string]string{"monero-config": "Update Monero settings"}
+		h.failure = "host:monero-config"
+		if runJob(j, h.ops()) == nil {
+			t.Fatal("ignored host step failure")
+		}
+		if h.running[protocol.Monero] || !slices.Contains(h.events, "quarantine") {
+			t.Fatalf("failed host step did not quarantine Monero: running=%v events=%v", h.running, h.events)
+		}
+		if cancelUpdate(h.root, j.Review.Digest) == nil {
+			t.Fatal("allowed Cancel after service guard")
+		}
+		if err := retryUpdate(h.root, j.Review.Digest); err != nil {
+			t.Fatal(err)
+		}
+		h.events, h.failure = nil, ""
+		if err := runJob(h.reload(), h.ops()); err != nil {
+			t.Fatal(err)
+		}
+		wantEvents := []string{
+			"capacity", "guard", "stop:monero", "host:monero-config",
+			"start:monero", "health:monero", "commit",
+		}
+		if !slices.Equal(h.events, wantEvents) {
+			t.Fatalf("retry events = %v, want %v", h.events, wantEvents)
+		}
+		if h.reload().Phase != "complete" || !h.running[protocol.Monero] {
+			t.Fatal("retry did not finish host_services update")
+		}
+	})
+
+	t.Run("space refusal before host changes leaves service running and skips discard", func(t *testing.T) {
+		j := fixture()
+		h := newHarness(t, j)
+		h.failure = "capacity"
+		if runJob(j, h.ops()) == nil {
+			t.Fatal("ignored space refusal")
+		}
+		wantEvents := []string{"check", "capacity"}
+		if !slices.Equal(h.events, wantEvents) {
+			t.Fatalf("events = %v, want %v", h.events, wantEvents)
+		}
+		if !h.running[protocol.Monero] {
+			t.Fatal("space refusal stopped Monero")
+		}
+		if err := cancelUpdate(h.root, j.Review.Digest); err != nil {
+			t.Fatalf("space refusal could not be canceled: %v", err)
+		}
+	})
 }

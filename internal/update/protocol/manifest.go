@@ -59,7 +59,8 @@ type Manifest struct {
 	Sources        []Versions `json:"sources"`
 	Monero         Artifact   `json:"monero"`
 	// HostSteps names changes to the machine that the release's worker makes.
-	// This release knows none, and its worker refuses a plan that names one.
+	// Both release authoring and the target worker refuse any step ID the
+	// worker does not explicitly implement.
 	HostSteps    []string    `json:"host_steps"`
 	HostServices []Component `json:"host_services,omitempty"`
 	// RecoveryFrom identifies exact failed VPN archive digests. A corrective
