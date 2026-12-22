@@ -385,16 +385,19 @@ func fail2banVerdict(ports []int) error {
 
 // fail2banJail names the ban action InstallFail2ban guarantees and lists the
 // ports comma separated, the form the action turns into one nft port set.
+// mode = normal counts only failed logins; ddos, extra, and aggressive also
+// count preauth disconnects as failures, which double-counts failed SSH
+// attempts and can ban an owner after three mistyped passwords.
 func fail2banJail(sshPorts []int) string {
 	ports := make([]string, len(sshPorts))
 	for i, p := range sshPorts {
 		ports[i] = strconv.Itoa(p)
 	}
-	return `# Virtual Private Node, stricter SSH login protection.
+	return `# Virtual Private Node SSH login protection.
 # Bans go through nftables, on every port sshd listened on at install.
 [sshd]
 enabled = true
-mode = aggressive
+mode = normal
 banaction = nftables
 port = ` + strings.Join(ports, ",") + `
 maxretry = 5
