@@ -425,7 +425,7 @@ func fillGeneratedPassword(dec *InstallDecisions) error {
 // The package upgrade step calls these through variables so that a test can
 // stand in for apt and for Tor. After an upgrade only Tor's own readiness is
 // asked again. The exit probe of the Tor gate is not repeated, because a
-// restart of Tor does not change whether torsocks intercepts.
+// restart of Tor does not change how curl routes through Tor's SOCKS5 proxy.
 var (
 	upgradeDebian         = host.UpgradeDebian
 	verifyTorAfterUpgrade = func(ctx context.Context, say func(string)) error {
@@ -499,8 +499,8 @@ func buildInstallSteps(dec *InstallDecisions, holdRestarts func() error) []Insta
 		// Tor routing is verified. See torgate.go. As a StepGate it is
 		// checked again on every pass, resumes included, so no package comes
 		// through Tor in a pass whose Tor routing was not verified in that
-		// same pass. The check that torsocks is present runs inside this
-		// step, after Tor is installed.
+		// same pass. The check that curl is present runs inside this
+		// step, after base packages are installed.
 		{Key: "tor.gate", Name: "Verifying the Tor connection",
 			Kind: StepGate, Run: verifyTorRouting},
 		{Key: "apt.tor", Name: "Sending apt package downloads through Tor",

@@ -25,7 +25,7 @@ projects that bundle a JVM or native installers.
 On Debian 13+:
 
 ```bash
-apt install -y git wget curl sudo gnupg
+apt install -y git curl sudo gnupg
 ```
 
 ### Install Go
@@ -46,7 +46,7 @@ Go is available for all supported platforms from
 
 ```bash
 GO_VERSION="1.26.12"  # check go.mod for exact version
-wget "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"
+curl -fsSLO "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"
 ```
 
 Compare its SHA-256 with the one go.dev/dl lists for that file, and stop if
@@ -116,15 +116,15 @@ Download the released binary from
 [GitHub Releases](https://github.com/virtpriv/node/releases):
 
 ```bash
-wget -q "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-x86_64.tar.gz"
-wget -q "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt"
-wget -q "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt.asc"
+curl -fsSLO "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-x86_64.tar.gz"
+curl -fsSLO "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt"
+curl -fsSLO "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt.asc"
 ```
 
 Import the release signing key from the OpenPGP keyserver:
 
 ```bash
-wget -qO ripsline.asc "https://keys.openpgp.org/vks/v1/by-fingerprint/AFA0EBACDC9A4C4AA7B0154AC97CE10F170BA5FE"
+curl -fsSL -o ripsline.asc "https://keys.openpgp.org/vks/v1/by-fingerprint/AFA0EBACDC9A4C4AA7B0154AC97CE10F170BA5FE"
 gpg --import ripsline.asc
 ```
 

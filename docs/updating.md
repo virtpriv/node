@@ -49,9 +49,9 @@ the install made. Either download them on the node, logged in as `vpn`:
 ```bash
 VERSION="X.Y.Z"
 cd ~/releases
-torsocks wget -q "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-x86_64.tar.gz"
-torsocks wget -q "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt"
-torsocks wget -q "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt.asc"
+curl --socks5-hostname 127.0.0.1:9050 -fsSLO "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-x86_64.tar.gz"
+curl --socks5-hostname 127.0.0.1:9050 -fsSLO "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt"
+curl --socks5-hostname 127.0.0.1:9050 -fsSLO "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt.asc"
 ```
 
 Or copy them from your own computer, after checking them there as in

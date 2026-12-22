@@ -21,7 +21,7 @@ another account), then run:
 
 ```bash
 apt-get update
-apt-get install -y tor torsocks gnupg wget ca-certificates
+apt-get install -y tor gnupg curl ca-certificates
 ```
 
 These packages come from Debian's mirrors over the normal internet, because Tor
@@ -34,7 +34,7 @@ as listed in the README under
 ### 2. Check that Tor works
 
 ```bash
-torsocks wget -qO- https://check.torproject.org/api/ip && echo
+curl --socks5-hostname 127.0.0.1:9050 -fsSL https://check.torproject.org/api/ip && echo
 ```
 
 The answer must contain `"IsTor":true`. If Tor is still starting, wait a minute
@@ -47,10 +47,10 @@ Set `VERSION` to the release you install, without the `v`:
 ```bash
 VERSION="X.Y.Z"
 cd /root
-torsocks wget -q "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-x86_64.tar.gz"
-torsocks wget -q "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt"
-torsocks wget -q "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt.asc"
-torsocks wget -qO ripsline.asc "https://keys.openpgp.org/vks/v1/by-fingerprint/AFA0EBACDC9A4C4AA7B0154AC97CE10F170BA5FE"
+curl --socks5-hostname 127.0.0.1:9050 -fsSLO "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-x86_64.tar.gz"
+curl --socks5-hostname 127.0.0.1:9050 -fsSLO "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt"
+curl --socks5-hostname 127.0.0.1:9050 -fsSLO "https://github.com/virtpriv/node/releases/download/v${VERSION}/vpn-${VERSION}-manifest.txt.asc"
+curl --socks5-hostname 127.0.0.1:9050 -fsSL -o ripsline.asc "https://keys.openpgp.org/vks/v1/by-fingerprint/AFA0EBACDC9A4C4AA7B0154AC97CE10F170BA5FE"
 gpg --import ripsline.asc
 ```
 
@@ -58,7 +58,7 @@ If the keyserver cannot be reached, the same public key is kept in this
 repository as [`keys/ripsline.asc`](../keys/ripsline.asc):
 
 ```bash
-torsocks wget -qO ripsline.asc "https://raw.githubusercontent.com/virtpriv/node/main/keys/ripsline.asc"
+curl --socks5-hostname 127.0.0.1:9050 -fsSL -o ripsline.asc "https://raw.githubusercontent.com/virtpriv/node/main/keys/ripsline.asc"
 gpg --import ripsline.asc
 ```
 
@@ -126,5 +126,5 @@ sudo vpn install
 You can run steps 3 to 5 and the `tar` line of step 6 on your own computer.
 Leave out `cd /root` and use an empty folder of your own. Then copy `vpn` to
 the server (for example with `scp`) and run `./vpn install` there as root. On
-your own computer the downloads go through Tor only if you use `torsocks` or
-another Tor client.
+your own computer the downloads go through Tor only if you run Tor locally (for
+example on port 9050, or Tor Browser's port 9150) and pass `--socks5-hostname`.
