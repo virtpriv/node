@@ -87,10 +87,14 @@ func installStartupFixture(
 	runtimeRoot := t.TempDir()
 	deps.runtimeDir = filepath.Join(runtimeRoot, "runtime")
 	deps.installLock = filepath.Join(deps.runtimeDir, "install.lock")
+	deps.installSocket = filepath.Join(deps.runtimeDir, "install.sock")
+	deps.installStatus = filepath.Join(deps.runtimeDir, "install-status.json")
 	deps.fs = f.fs
 	deps.lookup = f.lookup
 	deps.inhibitShutdown = func(string) (func(), error) { return func() {}, nil }
 	deps.systemBusRunning = func() bool { return true }
+	deps.workerAlive = func() (bool, error) { return false, nil }
+	deps.startWorker = func() error { return errors.New("unexpected worker start") }
 	deps.runPreflight = func() error {
 		preflightCalls++
 		return preflight()

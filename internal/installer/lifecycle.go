@@ -181,29 +181,20 @@ func classifyLifecycleState(
 			"invalid install ledger %s: %w", fs.ledger, err)
 	}
 
-	pending := false
+	// Legacy marker from older unattended installs that generated a password
+	// and printed it only at completion. Refused on sight so this installer
+	// never skips password provisioning when an unknown password was applied.
 	if _, err := os.Lstat(fs.passwordMarker); err == nil {
-		data, readErr := readValidatedRootFile(fs.passwordMarker, 0o600)
-		if readErr != nil {
-			return lifecycleState{}, fmt.Errorf(
-				"unsafe password-pending marker: %w", readErr)
-		}
-		if string(data) != passwordPendingNote {
-			return lifecycleState{}, fmt.Errorf(
-				"invalid password-pending marker %s", fs.passwordMarker)
-		}
-		pending = true
+		return lifecycleState{}, fmt.Errorf(
+			"legacy password-pending marker %s exists from an interrupted older unattended install, refusing to modify the host",
+			fs.passwordMarker)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return lifecycleState{}, fmt.Errorf(
-			"inspect password-pending marker: %w", err)
+			"inspect password-pending marker %s: %w", fs.passwordMarker, err)
 	}
 
 	switch ledger.Status {
 	case ledgerComplete:
-		if pending {
-			return lifecycleState{}, fmt.Errorf(
-				"completed install ledger conflicts with a pending password delivery")
-		}
 		return lifecycleState{Disposition: lifecycleCompleted, Ledger: ledger}, nil
 	case ledgerInProgress:
 		if ledger.allBaseStepsDone() {

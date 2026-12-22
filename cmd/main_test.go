@@ -21,17 +21,32 @@ func TestParseArgs(t *testing.T) {
 	}
 
 	cmd, opts, err := parseArgs([]string{"install"})
-	if err != nil || cmd != cmdInstall || opts.Unattended {
+	if err != nil || cmd != cmdInstall || opts.Unattended || opts.PasswordFile != "" {
 		t.Fatalf("install: got (%v,%+v,%v)", cmd, opts, err)
 	}
 	cmd, opts, err = parseArgs([]string{"install", "--unattended"})
-	if err != nil || cmd != cmdInstall || !opts.Unattended {
+	if err != nil || cmd != cmdInstall || !opts.Unattended || opts.PasswordFile != "" {
 		t.Fatalf("install --unattended: got (%v,%+v,%v)", cmd, opts, err)
+	}
+	cmd, opts, err = parseArgs([]string{"install", "--unattended", "--password-file", "/tmp/pw"})
+	if err != nil || cmd != cmdInstall || !opts.Unattended || opts.PasswordFile != "/tmp/pw" {
+		t.Fatalf("install --unattended --password-file: got (%v,%+v,%v)", cmd, opts, err)
+	}
+	cmd, opts, err = parseArgs([]string{"install", "--unattended", "--password-file=-"})
+	if err != nil || cmd != cmdInstall || !opts.Unattended || opts.PasswordFile != "-" {
+		t.Fatalf("install --unattended --password-file=-: got (%v,%+v,%v)", cmd, opts, err)
+	}
+	cmd, opts, err = parseArgs([]string{"install", "--unattended", "--password-file", "-"})
+	if err != nil || cmd != cmdInstall || !opts.Unattended || opts.PasswordFile != "-" {
+		t.Fatalf("install --unattended --password-file -: got (%v,%+v,%v)", cmd, opts, err)
 	}
 
 	// The last three chose a Bitcoin network. There is none to choose now.
 	for _, args := range [][]string{
 		{"install", "--bogus"},
+		{"install", "--password-file", "/tmp/pw"},
+		{"install", "--password-file="},
+		{"install", "--unattended", "--password-file", "/tmp/pw", "--bogus"},
 		{"install", "--until=bake"},
 		{"install", "--allow-console-only"},
 		{"install", "mainnet"},
@@ -53,8 +68,26 @@ func TestParseArgs(t *testing.T) {
 			t.Errorf("install %s: got %v, want the option as typed", typed, err)
 		}
 	}
+	if _, _, err := parseArgs([]string{"install", "--unattended", "--password-file", "/tmp/pw", "--bogus"}); err == nil ||
+		!strings.Contains(err.Error(), " --bogus") {
+		t.Errorf("unknown flag after --password-file: got %v", err)
+	}
 	if _, _, err := parseArgs([]string{"bogus"}); err == nil {
 		t.Error("unknown command accepted")
+	}
+
+	cmd, _, err = parseArgs([]string{"install-worker"})
+	if err != nil || cmd != cmdInstallWorker {
+		t.Errorf("install-worker: got (%v,%v)", cmd, err)
+	}
+	if _, _, err := parseArgs([]string{"install-worker", "extra"}); err == nil {
+		t.Error("install-worker with arguments accepted")
+	}
+	if strings.Contains(usage(), "install-worker") {
+		t.Error("usage() exposes hidden install-worker command")
+	}
+	if !strings.Contains(usage(), "--password-file") {
+		t.Error("usage() omits --password-file")
 	}
 
 	for _, v := range []string{"version", "--version", "-v"} {

@@ -109,13 +109,21 @@ It copies itself to `/usr/local/bin/vpn`:
 ./vpn install
 ```
 
-To install without screens, run `./vpn install --unattended` instead. It asks
-nothing and prints a generated login password for `vpn` once, at the end. Save
-it. If that install stops, continue it with `sudo vpn install --unattended`.
+To install without screens, pass the login password you want for `vpn` (at least
+16 characters) via `--password-file`:
 
-If the installer closes or stops before its first step has finished, run
-`./vpn install` again. After the first step, if the install stops, or you
-close it, it shows the step it reached. To continue:
+```bash
+./vpn install --unattended --password-file /path/to/password
+```
+
+Use `--password-file -` to read the password from stdin instead of a file. Once
+the `vpn` account step has been recorded, continuing an unattended install with
+`sudo vpn install --unattended` does not need `--password-file` again.
+
+Once installation starts, it runs in a background systemd service
+(`vpn-install.service`), so an SSH disconnect or `Ctrl+C` detaches without
+interrupting the install. To re-attach and watch progress, or to continue after
+a failed step, run `./vpn install` (before step 1 finishes) or:
 
 ```bash
 sudo vpn install

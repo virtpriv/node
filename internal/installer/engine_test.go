@@ -3,6 +3,7 @@
 package installer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -212,17 +213,17 @@ func TestClassifyRun(t *testing.T) {
 	}
 }
 
-func TestRunInstallUnattendedCompleteAndResume(t *testing.T) {
+func TestStepRunnerCompleteAndResume(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 
 	// First pass: everything runs, outcome complete.
 	calls := map[string]int{}
 	led := newLedger()
-	res, err := RunInstallUnattended(
-		testSteps(calls), "0.6.3", led, path)
+	r, err := newStepRunner(testSteps(calls), "0.6.3", led, path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	res := r.run(context.Background())
 	if res.Outcome != RunComplete {
 		t.Fatalf("first pass outcome %v", res.Outcome)
 	}
@@ -235,11 +236,11 @@ func TestRunInstallUnattendedCompleteAndResume(t *testing.T) {
 	// Second pass over the same ledger: only the gate runs.
 	calls2 := map[string]int{}
 	led2 := mustReadLedger(t, path)
-	res, err = RunInstallUnattended(
-		testSteps(calls2), "0.6.3", led2, path)
+	r2, err := newStepRunner(testSteps(calls2), "0.6.3", led2, path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	res = r2.run(context.Background())
 	if res.Outcome != RunComplete {
 		t.Fatalf("second pass outcome %v", res.Outcome)
 	}
@@ -255,7 +256,7 @@ func TestRunInstallUnattendedCompleteAndResume(t *testing.T) {
 	}
 }
 
-func TestRunInstallUnattendedFailureStops(t *testing.T) {
+func TestStepRunnerFailureStops(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	calls := map[string]int{}
 	steps := testSteps(calls)
@@ -265,10 +266,11 @@ func TestRunInstallUnattendedFailureStops(t *testing.T) {
 	})
 
 	led := newLedger()
-	res, err := RunInstallUnattended(steps, "0.6.3", led, path)
+	r, err := newStepRunner(steps, "0.6.3", led, path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	res := r.run(context.Background())
 	if res.Outcome != RunFailed {
 		t.Fatalf("outcome %v, want RunFailed", res.Outcome)
 	}

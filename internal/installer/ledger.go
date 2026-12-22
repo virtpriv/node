@@ -28,8 +28,8 @@ const (
 )
 
 // The install's steps, in the order they run. Root's SSH login goes off late,
-// at ssh.harden, so an unattended install, which shows its password only at
-// the end, stays reachable as root through the package upgrade.
+// at ssh.harden, so the server stays reachable as root through the package
+// upgrade if an earlier step needs attention.
 var baseInstallStepKeys = []string{
 	"binary.install",
 	"apt.base",
