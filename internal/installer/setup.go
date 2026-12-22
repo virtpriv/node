@@ -486,7 +486,7 @@ func buildInstallSteps(dec *InstallDecisions, holdRestarts func() error) []Insta
 				return applyIdentityAccess(dec)
 			})},
 		{Key: "ipv6.disable", Name: "Turning off IPv6",
-			Run: plain(host.DisableIPv6)},
+			Run: plain(thenAsk(host.DisableIPv6, host.CheckIPv6Disabled))},
 		{Key: "tor.configure", Name: "Setting up Tor",
 			Run: plain(host.EnableAndRestartTor)},
 		// Hard gate. No step below that sends apt through Tor runs unless

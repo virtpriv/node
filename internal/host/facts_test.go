@@ -113,7 +113,7 @@ func TestInstallMomentsAskTheirFacts(t *testing.T) {
 	}
 	start := []string{"apt.sources", "apt.updates", "apt.proxy", "journal.settings", "tor.settings", "ssh.state", "ssh.order", "ssh.owner"}
 	end := []string{"apt.sources", "apt.updates", "apt.proxy", "journal.settings", "tor.settings", "ssh.state",
-		"firewall.answers", "firewall.rules", "fail2ban.jail", "journal.disk", "apt.tor", "apt.nightly", "sudo", "ssh.policy"}
+		"firewall.answers", "firewall.rules", "ipv6.disabled", "fail2ban.jail", "journal.disk", "apt.tor", "apt.nightly", "sudo", "ssh.policy"}
 	if got := ids(AtStart); !slices.Equal(got, start) {
 		t.Errorf("the start asks %v", got)
 	}
