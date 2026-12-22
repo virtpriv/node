@@ -283,3 +283,47 @@ func TestSSHAddFreezesInputAndRoutesOnlyItsAttempt(t *testing.T) {
 		t.Fatal("multi-key paste kept an actionable old key")
 	}
 }
+
+func TestSSHAddPasteLimitAndNoSilentTruncation(t *testing.T) {
+	ctx, _ := sshScreenContext(t)
+	comment := strings.Repeat("c", app.MaxSSHKeyLineBytes-len(screenKeyA)-1)
+	exact := screenKeyA + " " + comment
+	if len(exact) != app.MaxSSHKeyLineBytes {
+		t.Fatalf("unexpected fixture length: %d", len(exact))
+	}
+
+	// Oversized bracketed paste must reject explicitly without retaining an old key.
+	s := NewSSHKeyAddScreen(ctx)
+	s.keyInput.SetValue(screenKeyA)
+	s.HandleMsg(tea.PasteMsg{Content: exact + "x"})
+	if s.keyInput.Value() != "" || !strings.Contains(s.addErr, "8 KiB") {
+		t.Fatalf("oversized paste was not rejected cleanly: value=%q err=%q", s.keyInput.Value(), s.addErr)
+	}
+
+	// A valid paste at the 8 KiB limit (well over 2000 chars) with trailing newline
+	// must clear the prior error, keep the full line, and submit cleanly.
+	s.HandleMsg(tea.PasteMsg{Content: exact + "\n"})
+	if s.addErr != "" || s.keyInput.Value() != exact {
+		t.Fatalf("8 KiB paste truncated or kept stale error: len=%d err=%q", len(s.keyInput.Value()), s.addErr)
+	}
+	_, cmd := s.submit()
+	if cmd == nil {
+		t.Fatalf("8 KiB key did not submit: err=%q", s.addErr)
+	}
+	s.HandleMsg(cmd())
+	keys, err := ctx.SSHAccess.ListKeys()
+	if err != nil || len(keys) != 1 || keys[0].Comment != comment {
+		t.Fatalf("stored key was altered: err=%v keys=%+v", err, keys)
+	}
+
+	// Non-bracketed input past the 8 KiB limit must be rejected on submit rather
+	// than silently truncated down to a valid 8 KiB line.
+	typed := NewSSHKeyAddScreen(ctx)
+	typed.keyInput.SetValue(exact)
+	for _, r := range []rune{'x', 'y'} {
+		typed.HandleKey(string(r), tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if _, cmd := typed.submit(); cmd != nil || !strings.Contains(typed.addErr, "8 KiB") {
+		t.Fatalf("oversized typed input was not rejected: cmd=%v err=%q", cmd != nil, typed.addErr)
+	}
+}

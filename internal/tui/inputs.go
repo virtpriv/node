@@ -3,6 +3,7 @@ package tui
 import (
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
+	"github.com/virtpriv/node/internal/app"
 	"github.com/virtpriv/node/internal/theme"
 )
 
@@ -66,7 +67,10 @@ func restyleScreenFields(screen Screen) {
 func newSSHKeyInput() textinput.Model {
 	ti := textinput.New()
 	ti.Placeholder = "ssh-ed25519 AAAA..."
-	ti.CharLimit = 2000
+	// Allow one rune past the 8 KiB OpenSSH limit so non-bracketed paste or
+	// typing past the limit still trips ParseSSHKey on submit instead of
+	// silently truncating an oversized line down to 8 KiB.
+	ti.CharLimit = app.MaxSSHKeyLineBytes + 1
 	ti.SetWidth(60)
 	ti.Prompt = "  "
 	applyInputStyles(&ti)

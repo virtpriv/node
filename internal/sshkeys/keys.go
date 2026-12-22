@@ -34,6 +34,9 @@ func RecognizedType(t string) bool {
 
 const invalidRSA = "invalid RSA key, use a key of 1024 to 8192 bits"
 
+// MaxLineBytes is the OpenSSH sshd(8) limit for an authorized_keys line.
+const MaxLineBytes = 8 << 10
+
 // Parse accepts one bare public key. Options, certificates and multiple lines are unsupported.
 func Parse(line string) (Key, error) {
 	// Accept a single line terminator and OpenSSH's space/tab separators.
@@ -41,8 +44,7 @@ func Parse(line string) (Key, error) {
 	line = strings.TrimSuffix(line, "\n")
 	line = strings.TrimSuffix(line, "\r")
 	line = strings.Trim(line, " \t")
-	// sshd(8) limits an authorized_keys line to 8 KiB.
-	if len(line) > 8<<10 {
+	if len(line) > MaxLineBytes {
 		return Key{}, errors.New("public key line exceeds the 8 KiB OpenSSH limit")
 	}
 	if strings.ContainsAny(line, "\r\n") {
