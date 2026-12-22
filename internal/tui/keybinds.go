@@ -33,7 +33,6 @@ var (
 	kUpTabBar         = bind(theme.KeyUp, "tab bar", "up")
 	kShiftTabBar      = bind(theme.KeyShiftTab, "tab bar", "shift+tab")
 	kUpShiftTabBar    = bind(theme.KeyUp+"/"+theme.KeyShiftTab, "tab bar", "up", "shift+tab")
-	kShiftTabButtons  = bind(theme.KeyShiftTab, "buttons", "shift+tab")
 	kShiftTabInput    = bind(theme.KeyShiftTab, "input", "shift+tab")
 	kTabButtons       = bind(theme.KeyTab, "buttons", "tab")
 
@@ -52,53 +51,6 @@ func buttonNav(btnIdx int) []key.Binding {
 		return []key.Binding{kSidebar, kRightButton}
 	}
 	return []key.Binding{kLeftRightButtons}
-}
-
-// ── Archetype: section home, button zone ───────────────
-// Buttons above a list/table on a section home screen.
-// downLabel names the content below (e.g. "services").
-
-func homeButtonBindings(
-	downLabel string, btnIdx int, hasTabs bool,
-) []key.Binding {
-	var binds []key.Binding
-	if btnIdx == 0 {
-		binds = []key.Binding{
-			bind(theme.KeyLeft+"/"+theme.KeyBackspace, "sidebar", "left", "backspace"),
-			kRightButton,
-		}
-	} else {
-		binds = []key.Binding{kLeftRightButtons}
-	}
-	binds = append(binds,
-		bind(theme.KeyDown, downLabel, "down"),
-		kEnter)
-	if hasTabs {
-		binds = append(binds, kUpTabBar)
-	}
-	if btnIdx > 0 {
-		binds = append(binds, kBack)
-	}
-	binds = append(binds, kQuit)
-	return binds
-}
-
-// ── Archetype: section home, list zone ─────────────────
-// Scrollable list/table below buttons on a home screen.
-// itemsLabel names the items (e.g. "keys").
-// enterLabel names the enter action (e.g. "details").
-// shiftTabLabel names the zone above (e.g. "buttons").
-
-func homeListBindings(
-	itemsLabel, enterLabel, shiftTabLabel string,
-) []key.Binding {
-	return []key.Binding{
-		bind(theme.KeyUp+theme.KeyDown, itemsLabel, "up", "down"),
-		bind(theme.KeyEnter, enterLabel, "enter"),
-		bind(theme.KeyShiftTab, shiftTabLabel, "shift+tab"),
-		bind(theme.KeyLeft+"/"+theme.KeyBackspace, "sidebar", "left", "backspace"),
-		kQuit,
-	}
 }
 
 // ── Archetype: tab with buttons ─────────────────────────
@@ -177,25 +129,6 @@ func resultBindings(hasTabs bool) []key.Binding {
 
 func confirmDialogBindings() []key.Binding {
 	return []key.Binding{kYesConfirm, kNoCancel}
-}
-
-// ── Archetype: manage screen, button zone ──────────────
-// Buttons above a list on a tab content screen
-// (SSH keys).
-// Uses shift+tab to reach tab bar (tab content context).
-
-func manageButtonBindings(
-	downLabel string, btnIdx int, hasTabs bool,
-) []key.Binding {
-	binds := buttonNav(btnIdx)
-	binds = append(binds,
-		bind(theme.KeyDown, downLabel, "down"),
-		kEnter)
-	if hasTabs {
-		binds = append(binds, kShiftTabBar)
-	}
-	binds = append(binds, kBack, kQuit)
-	return binds
 }
 
 // ── Model-level: sidebar ────────────────────────────────

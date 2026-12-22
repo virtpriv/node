@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -9,82 +10,233 @@ import (
 	"github.com/virtpriv/node/internal/theme"
 )
 
+// frameLayout describes the responsive geometry of the TUI inside the terminal.
+type frameLayout struct {
+	termW, termH     int
+	frameW, frameH   int // outer bordered frame (excludes 1-row help bar below)
+	offsetX, offsetY int // top-left of outer frame in terminal coordinates
+	insideW          int
+	sidebarW         int
+	contentW         int
+	bodyH            int // height of sidebar (from below header divider to bottom border)
+	hasTabs          bool
+	contentX         int // terminal X of content pane top-left
+	contentY         int // terminal Y of content pane top-left
+	contentH         int // height available to active screen
+}
+
+func computeLayout(termW, termH int, hasTabs bool) frameLayout {
+	if termW <= 0 {
+		termW = theme.FrameWidth
+	}
+	if termH <= 0 {
+		termH = theme.FrameHeight + 1
+	}
+
+	frameW := min(termW, theme.MaxFrameWidth)
+	if termW >= theme.MinFrameWidth && frameW < theme.MinFrameWidth {
+		frameW = theme.MinFrameWidth
+	}
+	if frameW < 40 {
+		frameW = 40
+	}
+
+	// Leave 1 row below the frame for the help bar.
+	availH := max(termH-1, 14)
+	frameH := min(availH, theme.MaxFrameHeight)
+	if availH >= theme.MinFrameHeight && frameH < theme.MinFrameHeight {
+		frameH = theme.MinFrameHeight
+	}
+
+	totalH := frameH + 1
+	offsetX := max(0, (termW-frameW)/2)
+	offsetY := max(0, (termH-totalH)/2)
+
+	insideW := frameW - 2
+	sidebarW := theme.TUISidebarW
+	if frameW < 80 {
+		sidebarW = theme.SidebarWidth
+	}
+	contentW := max(1, insideW-sidebarW-1)
+
+	// Rows inside frame:
+	//   row 0: top border
+	//   row 1: top tab bar (spanning sidebar + content, with right-aligned toast)
+	//   row 2: top divider
+	//   rows 3 .. frameH-2: body (bodyH rows)
+	//   row frameH-1: bottom border
+	bodyH := max(4, frameH-4)
+
+	contentY := offsetY + 3
+	contentH := bodyH
+
+	return frameLayout{
+		termW:    termW,
+		termH:    termH,
+		frameW:   frameW,
+		frameH:   frameH,
+		offsetX:  offsetX,
+		offsetY:  offsetY,
+		insideW:  insideW,
+		sidebarW: sidebarW,
+		contentW: contentW,
+		bodyH:    bodyH,
+		hasTabs:  hasTabs,
+		contentX: offsetX + 1 + sidebarW + 1,
+		contentY: contentY,
+		contentH: contentH,
+	}
+}
+
 func (m Model) View() tea.View {
-	var content string
-
 	if m.width == 0 {
-		content = "Loading..."
-	} else {
-		content = m.viewMain()
+		v := tea.NewView("Loading...")
+		v.BackgroundColor, v.ForegroundColor = theme.ColorBackground, theme.ColorText
+		v.AltScreen = true
+		v.WindowTitle = "Virtual Private Node"
+		v.MouseMode = tea.MouseModeCellMotion
+		v.ReportFocus = true
+		return v
 	}
 
-	if m.width > 0 {
-		content = lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
+	hits := &hitMap{}
+	lay := computeLayout(m.width, m.height, m.hasDetailTabs())
+	hits.contentRect = image.Rect(
+		lay.contentX, lay.contentY,
+		lay.contentX+lay.contentW, lay.contentY+lay.contentH,
+	)
+
+	// Base frame (with header, sidebar, tabs, content, help bar).
+	frameStr := m.viewMainWithHits(lay, hits)
+
+	// If the active screen has a floating confirmation modal, composite it
+	// cleanly over the frame using Lip Gloss v2's Compositor/Layer.
+	if spec := m.activeModal(); spec != nil {
+		baseLayer := lipgloss.NewLayer(frameStr).X(0).Y(0).Z(0).ID("base")
+		modalLayer := renderModalLayer(spec, lay.frameW, lay.frameH, lay.offsetX, lay.offsetY, hits)
+		comp := lipgloss.NewCompositor(baseLayer, modalLayer)
+		frameStr = comp.Render()
 	}
-	v := tea.NewView(content)
+
+	placed := lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, frameStr)
+	v := tea.NewView(placed)
 	v.BackgroundColor, v.ForegroundColor = theme.ColorBackground, theme.ColorText
 	v.AltScreen = true
 	v.WindowTitle = "Virtual Private Node"
 	v.ReportFocus = true
+	v.MouseMode = tea.MouseModeCellMotion
+	v.ProgressBar = m.activeProgressBar()
+	v.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
+		switch e := msg.(type) {
+		case tea.MouseWheelMsg:
+			mouse := e.Mouse()
+			if !hits.InContent(mouse.X, mouse.Y) {
+				return nil
+			}
+			delta := 0
+			switch mouse.Button {
+			case tea.MouseWheelUp:
+				delta = -3
+			case tea.MouseWheelDown:
+				delta = 3
+			default:
+				return nil
+			}
+			return func() tea.Msg {
+				return uiWheelMsg{Delta: delta, X: mouse.X, Y: mouse.Y}
+			}
+		case tea.MouseClickMsg:
+			mouse := e.Mouse()
+			if mouse.Button != tea.MouseLeft {
+				return nil
+			}
+			hit, ok := hits.Hit(mouse.X, mouse.Y)
+			if !ok {
+				return nil
+			}
+			return func() tea.Msg {
+				return uiClickMsg{Hit: hit, X: mouse.X, Y: mouse.Y}
+			}
+		}
+		return nil
+	}
 	return v
 }
 
-// viewMain draws the frame with the top bar and its open tabs, the sidebar
-// and the theme toggle beside the active screen, and the help line below.
-// View centers it in the window.
+// viewMain renders the frame (including any active floating modal) using the
+// model's current terminal dimensions (or default frame dimensions if unset).
 func (m Model) viewMain() string {
-	insideW := tuiWidth - 2
-	sidebarW := theme.SidebarWidth
-	contentW := insideW - sidebarW - 1
+	lay := computeLayout(m.width, m.height, m.hasDetailTabs())
+	hits := &hitMap{}
+	frameStr := m.viewMainWithHits(lay, hits)
+	if spec := m.activeModal(); spec != nil {
+		baseLayer := lipgloss.NewLayer(frameStr).X(0).Y(0).Z(0).ID("base")
+		modalLayer := renderModalLayer(spec, lay.frameW, lay.frameH, lay.offsetX, lay.offsetY, hits)
+		frameStr = lipgloss.NewCompositor(baseLayer, modalLayer).Render()
+	}
+	return frameStr
+}
+
+// viewMainWithHits draws the responsive frame: persistent top tab bar (with
+// right-aligned transient toast), vertical navigation sidebar, active screen,
+// and help bar.
+func (m Model) viewMainWithHits(lay frameLayout, hits *hitMap) string {
 	border := theme.FrameBorder
+	topBarLine := m.renderTopTabBar(lay, hits)
 
-	marks, names := "", ""
-	if m.hasDetailTabs() {
-		marks, names = m.renderTabBar(insideW)
-	}
+	// Register content catch-all at Z=0 so clicking empty content focuses it.
+	hits.Add(0, hitContentArea, 0, "", lay.contentX, lay.contentY, lay.contentW, lay.contentH)
 
-	contentLines := strings.Split(m.renderActiveTabContent(contentW, theme.ContentRows), "\n")
+	// Render active screen with hit-testing context bound for this View() pass.
+	m.screenCtx.Hits = hits
+	m.screenCtx.ContentOriginX = lay.contentX
+	m.screenCtx.ContentOriginY = lay.contentY
+	rawContent := m.renderActiveTabContent(lay.contentW, lay.contentH)
+	m.screenCtx.Hits = nil
 
-	// The sidebar: each section's box, closed by a line, from the top. The
-	// theme toggle is in the last row, with empty rows between.
-	var sideRows []string
-	var sideLines []bool
-	warning := m.screenCtx.Status != nil && m.screenCtx.Status.SystemWarning()
-	for _, block := range m.nav.BlockRows(sidebarW, warning) {
-		for _, row := range block {
-			sideRows = append(sideRows, row)
-			sideLines = append(sideLines, false)
-		}
-		sideRows = append(sideRows, strings.Repeat("─", sidebarW))
-		sideLines = append(sideLines, true)
-	}
-	for len(sideRows) < theme.ContentRows-1 {
-		sideRows = append(sideRows, strings.Repeat(" ", sidebarW))
-		sideLines = append(sideLines, false)
-	}
-	sideRows = append(sideRows, m.nav.ThemeIconCell(sidebarW))
-	sideLines = append(sideLines, false)
+	contentLines := strings.Split(rawContent, "\n")
 
-	output := []string{
-		border.Render("╭" + strings.Repeat("─", insideW) + "╮"),
-		border.Render("│") + clampLine(marks, insideW) + border.Render("│"),
-		border.Render("│") + clampLine(names, insideW) + border.Render("│"),
-		border.Render("├" + strings.Repeat("─", sidebarW) + "┬" + strings.Repeat("─", contentW) + "┤"),
-	}
-	for r := range theme.ContentRows {
-		content := ""
+	rightRows := make([]string, 0, lay.bodyH)
+	for r := range lay.contentH {
+		line := ""
 		if r < len(contentLines) {
-			content = contentLines[r]
+			line = contentLines[r]
 		}
-		left, side, middle := border.Render("│"), sideRows[r], border.Render("│")
-		if sideLines[r] {
-			left, side, middle = border.Render("├"), border.Render(side), border.Render("┤")
-		}
-		output = append(output, left+side+middle+clampLine(content, contentW)+border.Render("│"))
+		rightRows = append(rightRows, clampLine(line, lay.contentW))
 	}
+	for len(rightRows) < lay.bodyH {
+		rightRows = append(rightRows, strings.Repeat(" ", lay.contentW))
+	}
+
+	warning := m.screenCtx.Status != nil && m.screenCtx.Status.SystemWarning()
+	sideRows, sideDividers := m.nav.RenderRows(
+		lay.sidebarW, lay.bodyH, warning,
+		hits, lay.offsetX+1, lay.offsetY+3,
+	)
+
+	output := make([]string, 0, lay.frameH+1)
 	output = append(output,
-		border.Render("╰"+strings.Repeat("─", sidebarW)+"┴"+strings.Repeat("─", contentW)+"╯"),
-		centerInWidth(m.renderHelpBar(tuiWidth), tuiWidth))
+		border.Render("╭"+strings.Repeat("─", lay.insideW)+"╮"),
+		border.Render("│")+clampLine(topBarLine, lay.insideW)+border.Render("│"),
+		border.Render("├"+strings.Repeat("─", lay.sidebarW)+"┬"+strings.Repeat("─", lay.contentW)+"┤"),
+	)
+
+	for r := range lay.bodyH {
+		leftEdge := "│"
+		midChar := "│"
+		if sideDividers[r] {
+			leftEdge = "├"
+			midChar = "┤"
+		}
+		output = append(output,
+			border.Render(leftEdge)+sideRows[r]+border.Render(midChar)+rightRows[r]+border.Render("│"),
+		)
+	}
+
+	output = append(output,
+		border.Render("╰"+strings.Repeat("─", lay.sidebarW)+"┴"+strings.Repeat("─", lay.contentW)+"╯"),
+		centerInWidth(m.renderHelpBar(lay.frameW), lay.frameW),
+	)
 	return strings.Join(output, "\n")
 }
 
@@ -98,104 +250,130 @@ func (m Model) hasDetailTabs() bool {
 	return false
 }
 
-// renderTabBar draws the open tabs' names on the lower row of the top bar
-// and, on the upper row, a ✕ above the current tab. Left and right move
-// between names, up reaches the ✕. Arrows show when tabs are off screen.
-func (m Model) renderTabBar(maxW int) (marks, names string) {
+// renderTopTabBar draws the persistent 1-row top frame bar with desktop pill
+// tabs (section Home + open detail tabs with inline clickable × targets) on
+// the left and any transient toast right-aligned on the right.
+func (m Model) renderTopTabBar(lay frameLayout, hits *hitMap) string {
 	tabs := m.effectiveTabs()
-	if len(tabs) <= 1 {
-		return "", ""
-	}
-	dim := lipgloss.NewStyle().Foreground(theme.ColorBorder)
+	originX := lay.offsetX + 1
+	originY := lay.offsetY + 1
+	maxW := lay.insideW
 
-	type tabRender struct {
-		str   string
-		width int
+	toast := ""
+	toastW := 0
+	if m.toastText != "" {
+		toast = theme.Toast.Render("✓ "+m.toastText) + " "
+		toastW = lipgloss.Width(toast)
 	}
-	var allTabs []tabRender
+	tabAreaW := maxW
+	if toastW > 0 {
+		tabAreaW = max(1, maxW-toastW-1)
+	}
+
+	type tabItem struct {
+		tabIdx    int
+		rendered  string
+		labelW    int
+		closeOffX int // relative X of × inside rendered (0 if not closable)
+		closeW    int
+		totalW    int
+	}
+
+	var items []tabItem
+	// Home tab (index 0)
+	homeLabel := tabs[0].Label
+	homeStyle := theme.TabInactive
+	if m.activeTab == 0 {
+		homeStyle = theme.TabActive
+		if m.tabFocused {
+			homeStyle = theme.TabFocused
+		}
+	}
+	homeStr := homeStyle.Render(homeLabel)
+	items = append(items, tabItem{
+		tabIdx:   0,
+		rendered: homeStr,
+		labelW:   lipgloss.Width(homeStr),
+		totalW:   lipgloss.Width(homeStr),
+	})
+
+	// Detail tabs (index 1..N)
 	for i := 1; i < len(tabs); i++ {
 		label := tabs[i].Label
-		if len(label) > 14 {
-			label = label[:12] + ".."
+		if len(label) > 16 {
+			label = label[:14] + "…"
 		}
-		style := dim
-		if m.tabFocused && m.activeTab == i && m.tabCursorX == 0 {
-			style = theme.NavActive
+		isActive := m.activeTab == i
+		isFocusedTab := m.tabFocused && isActive && m.tabCursorX == 0
+		isFocusedClose := m.tabFocused && isActive && m.tabCursorX == 1
+
+		var labelPart, closePart string
+		switch {
+		case isFocusedTab:
+			labelPart = theme.TabFocused.Render(label)
+			closePart = lipgloss.NewStyle().
+				Foreground(theme.ColorAccentFg).
+				Background(theme.ColorAccent).
+				Render("× ")
+		case isFocusedClose:
+			labelPart = theme.TabActive.Render(label)
+			closePart = theme.TabCloseFocused.Render(" × ")
+		case isActive:
+			labelPart = theme.TabActive.Render(label)
+			closePart = lipgloss.NewStyle().
+				Foreground(theme.ColorDim).
+				Background(theme.ColorSurfaceAlt).
+				Render("× ")
+		default:
+			labelPart = theme.TabInactive.Render(label)
+			closePart = theme.TabClose.Render("× ")
 		}
-		s := style.Render(" "+label+" ") + " "
-		allTabs = append(allTabs, tabRender{str: s, width: lipgloss.Width(s)})
+
+		lw := lipgloss.Width(labelPart)
+		cw := lipgloss.Width(closePart)
+		items = append(items, tabItem{
+			tabIdx:    i,
+			rendered:  labelPart + closePart,
+			labelW:    lw,
+			closeOffX: lw,
+			closeW:    cw,
+			totalW:    lw + cw,
+		})
 	}
 
-	arrowW := 2
-	availW := maxW
-
-	offset := min(max(m.tabScrollOffset, 0), len(allTabs)-1)
-	activeIdx := max(m.activeTab-1, 0)
-	if activeIdx < offset {
-		offset = activeIdx
-	}
-
-	// fit returns the end of the tabs that fit from offset.
-	fit := func(offset int) int {
-		used := 0
-		if offset > 0 {
-			used = arrowW
+	var b strings.Builder
+	b.WriteString(" ")
+	col := 1
+	for idx, it := range items {
+		sepW := 0
+		if idx > 0 {
+			sepW = 1
 		}
-		end := offset
-		for end < len(allTabs) {
-			right := 0
-			if end+1 < len(allTabs) {
-				right = arrowW
-			}
-			if used+allTabs[end].width+right > availW {
-				break
-			}
-			used += allTabs[end].width
-			end++
+		if col+sepW+it.totalW > tabAreaW-1 && idx > 0 {
+			b.WriteString(theme.Dim.Render(" ▶"))
+			break
 		}
-		return end
-	}
-	endIdx := fit(offset)
-	if activeIdx >= endIdx {
-		endIdx = activeIdx + 1
-		used := 0
-		offset = endIdx - 1
-		for offset > 0 {
-			if used+allTabs[offset-1].width+allTabs[offset].width > availW-arrowW*2 {
-				break
-			}
-			used += allTabs[offset].width
-			offset--
+		if idx > 0 {
+			b.WriteString(" ")
+			col++
 		}
-		endIdx = fit(offset)
+		b.WriteString(it.rendered)
+		hits.Add(2, hitTabSelect, it.tabIdx, "", originX+col, originY, it.labelW, 1)
+		if it.closeW > 0 {
+			hits.Add(3, hitTabClose, it.tabIdx, "", originX+col+it.closeOffX, originY, it.closeW, 1)
+		}
+		col += it.totalW
 	}
 
-	var top, bottom strings.Builder
-	col := 0
-	if offset > 0 {
-		bottom.WriteString(dim.Render("◀ "))
-		top.WriteString(strings.Repeat(" ", arrowW))
-		col = arrowW
-	}
-	for i := offset; i < endIdx; i++ {
-		bottom.WriteString(allTabs[i].str)
-		if i == activeIdx && m.activeTab > 0 {
-			// The ✕ sits above the middle of the name, which is the tab's
-			// width less the space after it.
-			labelW := allTabs[i].width - 1
-			at := col + (labelW-1)/2
-			xStyle := dim
-			if m.tabFocused && m.tabCursorX == 1 {
-				xStyle = theme.NavActive
-			}
-			top.WriteString(strings.Repeat(" ", at-lipgloss.Width(top.String())) + xStyle.Render("✕"))
+	leftStr := b.String()
+	if toastW > 0 {
+		leftW := lipgloss.Width(leftStr)
+		if leftW+1+toastW <= maxW {
+			gap := maxW - leftW - toastW
+			return leftStr + strings.Repeat(" ", gap) + toast
 		}
-		col += allTabs[i].width
 	}
-	if endIdx < len(allTabs) {
-		bottom.WriteString(dim.Render(" ▶"))
-	}
-	return top.String(), bottom.String()
+	return clampLine(leftStr, maxW)
 }
 
 func (m Model) effectiveTabs() []openTab {
@@ -215,7 +393,7 @@ func (m Model) effectiveTabs() []openTab {
 	return tabs
 }
 
-func (m Model) renderActiveTabContent(w, h int) string {
+func (m Model) activeScreen() Screen {
 	tabs := m.effectiveTabs()
 	idx := m.activeTab
 	if idx < 0 || idx >= len(tabs) {
@@ -226,6 +404,39 @@ func (m Model) renderActiveTabContent(w, h int) string {
 	if screen == nil && sec >= 0 && sec < numSections {
 		screen = m.sectionScreens[sec]
 	}
+	return screen
+}
+
+func (m Model) activeModal() *ModalSpec {
+	s := m.activeScreen()
+	if mp, ok := s.(modalProvider); ok {
+		return mp.ActiveModal()
+	}
+	return nil
+}
+
+func (m Model) activeProgressBar() *tea.ProgressBar {
+	if s := m.activeScreen(); s != nil {
+		if pr, ok := s.(progressReporter); ok {
+			if pb := pr.ProgressBar(); pb != nil {
+				return pb
+			}
+		}
+	}
+	// Also report background jobs running on section home screens.
+	if home, ok := m.sectionScreens[secSystem].(*SystemHomeScreen); ok && home.pkgPending != nil {
+		return tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
+	}
+	if mh, ok := m.sectionScreens[secMonero].(*MoneroHomeScreen); ok {
+		if pb := mh.ProgressBar(); pb != nil {
+			return pb
+		}
+	}
+	return nil
+}
+
+func (m Model) renderActiveTabContent(w, h int) string {
+	screen := m.activeScreen()
 	if screen == nil {
 		return ""
 	}
@@ -244,9 +455,6 @@ func clampLine(s string, w int) string {
 		return s + strings.Repeat(" ",
 			w-lipgloss.Width(s))
 	}
-	// Truncation: trim runes from end until visual
-	// width fits. This is ANSI-safe, lipgloss.Width
-	// ignores escape sequences.
 	r := []rune(s)
 	for lipgloss.Width(string(r)) > w-1 && len(r) > 0 {
 		r = r[:len(r)-1]

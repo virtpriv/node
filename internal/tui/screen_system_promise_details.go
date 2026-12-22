@@ -30,6 +30,11 @@ func openPromiseDetailsCmd(ctx *ScreenContext) tea.Cmd {
 func (s *PromiseDetailsScreen) Init() tea.Cmd                       { return nil }
 func (s *PromiseDetailsScreen) HandleMsg(tea.Msg) (Screen, tea.Cmd) { return s, nil }
 
+func (s *PromiseDetailsScreen) HandleWheel(delta int) (Screen, tea.Cmd) {
+	s.top = max(0, s.top+delta)
+	return s, nil
+}
+
 func (s *PromiseDetailsScreen) HandleKey(k string, _ tea.KeyPressMsg) (Screen, tea.Cmd) {
 	switch k {
 	case "ctrl+c":
@@ -50,44 +55,49 @@ func (s *PromiseDetailsScreen) HandleKey(k string, _ tea.KeyPressMsg) (Screen, t
 	return s, nil
 }
 
-// rows are the screen's rows below its title: each promise's broken form,
-// then each of its warnings with its line and findings.
+// rows are the screen's rows below its header: one bordered card per promise
+// that has warnings, listing every finding line and detail in full.
 func (s *PromiseDetailsScreen) rows(w int) []string {
 	p := &paneBuilder{w: w}
+	innerW := max(w-4, 20)
 	var warnings []api.PromiseFact
 	if status := s.ctx.Status; status != nil {
 		warnings = app.PromiseWarnings(status.Promises.Value)
 	}
 	for _, h := range promiseHeadlines {
-		first := true
+		var cardRows []string
 		for _, f := range warnings {
 			if f.Promise != h.promise {
 				continue
 			}
-			if first {
-				p.warn(h.headline)
-				first = false
+			if len(cardRows) > 0 {
+				cardRows = append(cardRows, "")
 			}
-			p.blank()
-			p.fitText(theme.Value, theme.PlainText(f.Line), 0)
+			cardRows = append(cardRows, wrapCardLines(theme.Value, theme.PlainText(f.Line), innerW)...)
 			for _, detail := range f.Details {
-				p.blank()
-				p.fitText(theme.Dim, theme.PlainText(detail), 0)
+				cardRows = append(cardRows, "")
+				cardRows = append(cardRows, wrapCardLines(theme.Dim, theme.PlainText(detail), innerW)...)
 			}
 		}
-		if !first {
+		if len(cardRows) > 0 {
+			p.infoCard(h.headline, theme.BadgeWarn.Render("● Warning"), cardRows, theme.CardBorderWarn)
 			p.blank()
 		}
 	}
 	if len(p.lines) == 0 {
-		p.line(" " + theme.Value.Render("Every check passed at the last read."))
+		p.infoCard(
+			"All Checks Passed",
+			theme.BadgeSuccess.Render("● OK"),
+			[]string{" " + theme.Value.Render("Every check passed at the last read.")},
+			theme.CardBorder,
+		)
 	}
 	return p.lines
 }
 
 func (s *PromiseDetailsScreen) View(w, h int) string {
 	head := newPane(w)
-	head.title(theme.Header, "Details")
+	head.screenHeader("Promise Details", "Full findings from the last security and configuration check")
 	rows := s.rows(w)
 	room := max(h-len(head.lines), 1)
 	s.top = max(min(s.top, len(rows)-room), 0)

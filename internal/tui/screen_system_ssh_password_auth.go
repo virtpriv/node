@@ -143,6 +143,27 @@ func (s *SSHPasswordAuthScreen) HandleMsg(
 	return s, nil
 }
 
+func (s *SSHPasswordAuthScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	if hit.Kind != hitButton {
+		return s, nil
+	}
+	switch s.step {
+	case sshPwAuthStepView:
+		if hit.Idx == 0 || hit.Idx == 1 {
+			s.viewBtnIdx = hit.Idx
+			return s.HandleKey("enter", tea.KeyPressMsg{})
+		}
+	case sshPwAuthStepConfirm:
+		if hit.Idx == 0 || hit.Idx == 1 {
+			s.confirmIdx = hit.Idx
+			return s.HandleKey("enter", tea.KeyPressMsg{})
+		}
+	case sshPwAuthStepResult:
+		return s.HandleKey("enter", tea.KeyPressMsg{})
+	}
+	return s, nil
+}
+
 func (s *SSHPasswordAuthScreen) View(w, h int) string {
 	switch s.step {
 	case sshPwAuthStepView:
@@ -232,46 +253,46 @@ func (s *SSHPasswordAuthScreen) handleViewKey(
 func (s *SSHPasswordAuthScreen) viewState(
 	w, h int,
 ) string {
-	p := newPane(w)
-	p.title(theme.Header, "SSH Password Authentication")
-	p.blank()
+	p := newPaneCtx(s.ctx, w)
+	p.screenHeader("SSH Password Authentication", "Control whether the operator password can log in over SSH")
 
+	innerW := max(w-4, 20)
 	if !s.ctx.State.SSHPasswordAuthKnown {
-		p.warn("Cannot read effective SSH password authentication.")
-		p.dim("Check: journalctl -t vpnd")
+		p.infoCard(
+			"Effective Status",
+			theme.BadgeWarn.Render("? Unavailable"),
+			append(
+				wrapCardLines(theme.Warning, "Cannot read effective SSH password authentication.", innerW),
+				" "+theme.Dim.Render("Check: journalctl -t vpnd"),
+			),
+			theme.CardBorderWarn,
+		)
 		return p.renderWithBottomButtons(
 			[]string{"Cancel", "Unavailable"}, 0,
 			s.ctx.ContentFocused, h)
 	}
 	disabled := s.ctx.State.SSHPasswordAuthDisabled
 	if disabled {
-		p.field("Status:      ",
-			theme.Warning.Render("disabled"))
+		rows := append(
+			wrapCardLines(theme.Value, "Password login over SSH is currently disabled. Only SSH keys can authenticate.", innerW),
+			"",
+		)
+		rows = append(rows, wrapCardLines(theme.Dim, "Re-enable password auth to allow login with the operator password.", innerW)...)
+		p.infoCard("Effective Status", theme.BadgeWarn.Render("● Disabled"), rows, theme.CardBorder)
 	} else {
-		p.field("Status:      ",
-			theme.Success.Render("enabled"))
-	}
-	p.blank()
-
-	if disabled {
-		p.dim("Password login over SSH is currently")
-		p.dim("disabled. Only SSH keys can authenticate.")
+		rows := append(
+			wrapCardLines(theme.Value, "Password login over SSH is currently enabled. Either SSH keys or the operator password can authenticate.", innerW),
+			"",
+		)
+		rows = append(rows, wrapCardLines(theme.Dim, "Disable password auth to require SSH keys for all logins. The system refuses to disable when no keys are configured.", innerW)...)
+		p.infoCard("Effective Status", theme.BadgeSuccess.Render("● Enabled"), rows, theme.CardBorder)
 		p.blank()
-		p.dim("Re-enable password auth to allow login")
-		p.dim("with the operator password.")
-	} else {
-		p.dim("Password login over SSH is currently")
-		p.dim("enabled. Either keys or the operator")
-		p.dim("password can authenticate.")
-		p.blank()
-		p.dim("Disable password auth to require SSH keys")
-		p.dim("for all logins. Add a key first if you")
-		p.dim("haven't yet. The system refuses to")
-		p.dim("disable when no keys are configured.")
-		p.blank()
-		p.warn("Before disabling: open a new SSH session")
-		p.warn("and verify your key works. Disabling")
-		p.warn("without a tested key risks lockout.")
+		p.infoCard(
+			"Before Disabling",
+			theme.BadgeWarn.Render("● Caution"),
+			wrapCardLines(theme.Warning, "Open a new SSH session and verify your key works first. Disabling without a tested key risks lockout.", innerW),
+			theme.CardBorderWarn,
+		)
 	}
 
 	label := "Disable Password Auth"
@@ -328,7 +349,7 @@ func (s *SSHPasswordAuthScreen) handleConfirmKey(
 func (s *SSHPasswordAuthScreen) viewConfirm(
 	w, h int,
 ) string {
-	p := newPane(w)
+	p := newPaneCtx(s.ctx, w)
 
 	disabling := s.targetDisabled
 
@@ -367,7 +388,7 @@ func (s *SSHPasswordAuthScreen) viewConfirm(
 func (s *SSHPasswordAuthScreen) viewWorking(
 	w, h int,
 ) string {
-	p := newPane(w)
+	p := newPaneCtx(s.ctx, w)
 	p.title(theme.Header, "Applying...")
 	p.blank()
 	p.line(" " + theme.Value.Render(
@@ -401,7 +422,7 @@ func (s *SSHPasswordAuthScreen) handleResultKey(
 func (s *SSHPasswordAuthScreen) viewResult(
 	w, h int,
 ) string {
-	p := newPane(w)
+	p := newPaneCtx(s.ctx, w)
 
 	if s.resultErr != "" {
 		p.title(theme.Warning, "Error")

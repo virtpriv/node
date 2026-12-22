@@ -11,7 +11,7 @@ import (
 // Section IDs: the sections and the theme toggle.
 const (
 	secSystem      = 0
-	secAddons      = 1
+	secMonero      = 1
 	secThemeToggle = 2
 )
 
@@ -29,14 +29,10 @@ type NavSidebar struct {
 	Focused    bool
 }
 
-// Nav styles are accessed directly from theme.NavItem,
-// theme.NavActive and theme.NavCursor, with no aliases.
-// This ensures styles stay current after theme.Toggle().
-
 func NewNavSidebar() NavSidebar {
 	items := []NavItem{
 		{theme.Sections[secSystem], secSystem},
-		{theme.Sections[secAddons], secAddons},
+		{theme.Sections[secMonero], secMonero},
 		{theme.ThemeIcon(), secThemeToggle},
 	}
 	return NavSidebar{
@@ -81,8 +77,6 @@ func (n *NavSidebar) MoveDown() {
 
 func (n *NavSidebar) Activate() int {
 	n.clamp()
-	// The theme toggle is not a real section. Do not
-	// activate it through this path.
 	if n.Items[n.Cursor].Section == secThemeToggle {
 		return n.Items[n.ActiveItem].Section
 	}
@@ -90,20 +84,32 @@ func (n *NavSidebar) Activate() int {
 	return n.Items[n.Cursor].Section
 }
 
+func (n *NavSidebar) ActivateSection(sec int) {
+	if sec < 0 || sec >= numSections {
+		return
+	}
+	n.ActiveItem = sec
+	n.Cursor = sec
+}
+
 func (n *NavSidebar) ActiveSection() int {
+	if len(n.Items) == 0 {
+		return secSystem
+	}
 	n.clamp()
 	return n.Items[n.ActiveItem].Section
 }
 
-// IsOnThemeToggle reports whether the cursor is on the
-// theme toggle item.
+// IsOnThemeToggle reports whether the cursor is on the theme toggle item.
 func (n *NavSidebar) IsOnThemeToggle() bool {
+	if len(n.Items) == 0 {
+		return false
+	}
 	n.clamp()
 	return n.Items[n.Cursor].Section == secThemeToggle
 }
 
-// UpdateThemeLabel refreshes the theme icon label after
-// a toggle so the sidebar shows the new icon.
+// UpdateThemeLabel refreshes the theme icon label after a toggle.
 func (n *NavSidebar) UpdateThemeLabel() {
 	for i := range n.Items {
 		if n.Items[i].Section == secThemeToggle {
@@ -113,52 +119,156 @@ func (n *NavSidebar) UpdateThemeLabel() {
 	}
 }
 
-// BlockRows returns the styled rows of each section's box, theme.SectionRows
-// tall, with the label in the middle. The active section is shown inverted,
-// and the cursor shows ▸ while the sidebar has focus. A red dot before System
-// says one of its warnings stands.
-func (n NavSidebar) BlockRows(w int, systemWarning bool) [numSections][]string {
-	var blocks [numSections][]string
-	cell := lipgloss.NewStyle().Width(w).Align(lipgloss.Center)
+// RenderRows renders the Sparrow-style vertical navigation sidebar into
+// exactly h rows of width w, splitting available height evenly across sections
+// above the bottom icon-only theme toggle. It returns the rendered rows along
+// with the row indices containing horizontal dividers so the outer frame and
+// sidebar divider can join them cleanly with ├ / ┤ / ┼ junctions.
+func (n NavSidebar) RenderRows(
+	w, h int, systemWarning bool,
+	hits *hitMap, originX, originY int,
+) ([]string, map[int]bool) {
+	n.clamp()
+	rows := make([]string, 0, h)
+	dividers := make(map[int]bool)
+	blank := strings.Repeat(" ", w)
+	if h <= 0 {
+		return rows, dividers
+	}
+
+	// Reserve the bottom 2 rows for the separator + icon-only theme toggle.
+	toggleReserve := 0
+	if h >= 2 {
+		toggleReserve = 2
+	}
+	avail := h - toggleReserve
+
+	// Split available rows evenly across sections with 1-row dividers between them.
+	internalDivs := max(0, numSections-1)
+	tileTotal := max(numSections, avail-internalDivs)
+	baseH := tileTotal / numSections
+	extra := tileTotal % numSections
+
 	for si := range numSections {
+		if len(rows) >= avail {
+			break
+		}
 		item := n.Items[si]
 		isActive := n.ActiveItem == si
 		isCursor := n.Cursor == si && n.Focused
 
-		style := theme.NavItem
-		if isActive {
-			style = theme.NavActive
-		} else if isCursor {
-			style = theme.NavCursor
+		tileH := baseH
+		if si < extra {
+			tileH++
 		}
-		label := style.Render(item.Label)
-		if systemWarning && item.Section == secSystem {
-			label = theme.RedDot.Render("●") + " " + label
+		remaining := avail - len(rows)
+		if si < numSections-1 {
+			remaining = max(1, remaining-(numSections-1-si)*2)
 		}
+		if tileH > remaining {
+			tileH = remaining
+		}
+		if tileH < 1 {
+			tileH = 1
+		}
+
+		// Option A tile fills:
+		// - keyboard cursor (focused): high-contrast inverse monochrome fill
+		// - active section (unfocused): subtle gray fill across the whole tile
+		// - inactive section: plain background
+		var fillStyle lipgloss.Style
+		var labelStyle lipgloss.Style
+		var dotStyle lipgloss.Style
+		switch {
+		case isCursor:
+			fillStyle = lipgloss.NewStyle().Background(theme.ColorAccent)
+			labelStyle = lipgloss.NewStyle().
+				Foreground(theme.ColorAccentFg).
+				Background(theme.ColorAccent).
+				Bold(true)
+			dotStyle = lipgloss.NewStyle().
+				Foreground(theme.ColorDanger).
+				Background(theme.ColorAccent).
+				Bold(true)
+		case isActive:
+			fillStyle = lipgloss.NewStyle().Background(theme.ColorSurfaceAlt)
+			labelStyle = lipgloss.NewStyle().
+				Foreground(theme.ColorPrimary).
+				Background(theme.ColorSurfaceAlt).
+				Bold(true)
+			dotStyle = lipgloss.NewStyle().
+				Foreground(theme.ColorDanger).
+				Background(theme.ColorSurfaceAlt).
+				Bold(true)
+		default:
+			fillStyle = lipgloss.NewStyle()
+			labelStyle = theme.NavItem
+			dotStyle = theme.RedDot
+		}
+
+		startY := len(rows)
+		midRow := tileH / 2
+		for r := range tileH {
+			if r == midRow {
+				label := item.Label
+				labelVisW := lipgloss.Width(label)
+				hasWarn := systemWarning && item.Section == secSystem
+				if hasWarn {
+					labelVisW += 2 // " ●"
+				}
+				leftPad := max(0, (w-labelVisW)/2)
+				rightPad := max(0, w-labelVisW-leftPad)
+				line := fillStyle.Render(strings.Repeat(" ", leftPad)) +
+					labelStyle.Render(label)
+				if hasWarn {
+					line += dotStyle.Render(" ●")
+				}
+				line += fillStyle.Render(strings.Repeat(" ", rightPad))
+				rows = append(rows, clampLine(line, w))
+			} else {
+				rows = append(rows, fillStyle.Render(strings.Repeat(" ", w)))
+			}
+		}
+		hits.Add(1, hitSidebarItem, si, "", originX, originY+startY, w, tileH)
+
+		// Divider between adjacent section tiles.
+		if si < numSections-1 && len(rows) < avail {
+			divY := len(rows)
+			dividers[divY] = true
+			rows = append(rows, theme.FrameBorder.Render(strings.Repeat("─", w)))
+		}
+	}
+
+	for len(rows) < avail {
+		rows = append(rows, blank)
+	}
+
+	if toggleReserve == 2 {
+		divY := len(rows)
+		dividers[divY] = true
+		rows = append(rows, theme.FrameBorder.Render(strings.Repeat("─", w)))
+
+		toggleRowY := len(rows)
+		isCursor := n.Focused && n.IsOnThemeToggle()
+		icon := theme.ThemeIcon()
+		var cell string
 		if isCursor {
-			// Center "▸ Label" as one unit so the label stays where it is
-			// on rows without the cursor.
-			label = theme.NavActive.Render("▸") + " " + label
+			cell = theme.NavActive.Width(w).Align(lipgloss.Center).Render(icon)
+		} else {
+			cell = lipgloss.NewStyle().
+				Foreground(theme.ColorDim).
+				Width(w).
+				Align(lipgloss.Center).
+				Render(icon)
 		}
-
-		rows := make([]string, theme.SectionRows)
-		for r := range rows {
-			rows[r] = strings.Repeat(" ", w)
-		}
-		rows[theme.SectionRows/2] = cell.Render(label)
-		blocks[si] = rows
+		rows = append(rows, clampLine(cell, w))
+		hits.Add(1, hitThemeToggle, secThemeToggle, "", originX, originY+toggleRowY, w, 1)
 	}
-	return blocks
-}
 
-// ThemeIconCell draws the theme toggle for the sidebar's last row, bright
-// while the cursor is on it.
-func (n NavSidebar) ThemeIconCell(w int) string {
-	style := theme.Dim
-	if n.Focused && n.Cursor >= 0 && n.Cursor < len(n.Items) && n.Items[n.Cursor].Section == secThemeToggle {
-		style = theme.NavActive
+	for len(rows) < h {
+		rows = append(rows, blank)
 	}
-	return lipgloss.NewStyle().Width(w).Align(lipgloss.Center).Render(style.Render(theme.ThemeIcon()))
+	return rows[:h], dividers
 }
 
 // ── String helpers ───────────────────────────────────────

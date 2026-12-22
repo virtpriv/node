@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"charm.land/lipgloss/v2"
+	"charm.land/lipgloss/v2/table"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/virtpriv/node/internal/theme"
@@ -16,11 +17,23 @@ import (
 // blank line → content → optional buttons.
 type paneBuilder struct {
 	w     int
+	ctx   *ScreenContext
 	lines []string
 }
 
 func newPane(w int) *paneBuilder {
 	return &paneBuilder{w: w, lines: []string{""}}
+}
+
+func newPaneCtx(ctx *ScreenContext, w int) *paneBuilder {
+	return &paneBuilder{w: w, ctx: ctx, lines: []string{""}}
+}
+
+func (p *paneBuilder) lineCount() int {
+	if len(p.lines) == 0 {
+		return 0
+	}
+	return strings.Count(strings.Join(p.lines, "\n"), "\n") + 1
 }
 
 func (p *paneBuilder) title(
@@ -30,6 +43,212 @@ func (p *paneBuilder) title(
 		centerPad(style.Render(text), p.w))
 	p.lines = append(p.lines, "")
 	return p
+}
+
+// screenHeader renders a left-aligned desktop-style view header with an
+// optional 1-line dim subtitle and a subtle horizontal divider rule.
+func (p *paneBuilder) screenHeader(title, subtitle string) *paneBuilder {
+	p.lines = append(p.lines, " "+theme.Header.Render(title))
+	if subtitle != "" {
+		p.lines = append(p.lines, " "+theme.Dim.Render(ansi.Truncate(subtitle, max(16, p.w-2), "…")))
+	}
+	p.lines = append(p.lines, " "+theme.Rule.Render(strings.Repeat("─", max(1, p.w-2))))
+	p.lines = append(p.lines, "")
+	return p
+}
+
+// infoCard renders a rounded bordered card spanning the content width.
+// If title is non-empty, a card header row with optional right-aligned badge
+// is drawn at the top of the card.
+func (p *paneBuilder) infoCard(
+	title, right string, rows []string, borderStyle lipgloss.Style,
+) *paneBuilder {
+	boxW := max(p.w-2, 24)
+	innerW := boxW - 2
+	p.lines = append(p.lines, " "+borderStyle.Render("╭"+strings.Repeat("─", innerW)+"╮"))
+	if title != "" {
+		p.lines = append(p.lines, " "+borderStyle.Render("│")+cardHeaderLine(title, right, innerW)+borderStyle.Render("│"))
+	}
+	for _, r := range rows {
+		p.lines = append(p.lines, " "+borderStyle.Render("│")+pad(clampLine(r, innerW), innerW)+borderStyle.Render("│"))
+	}
+	p.lines = append(p.lines, " "+borderStyle.Render("╰"+strings.Repeat("─", innerW)+"╯"))
+	return p
+}
+
+// renderStyledTable renders a Charm Lip Gloss v2 rounded table spanning the
+// content width with wrapping cells, styled headers, row dividers, and row
+// selection. It returns the rendered lines (prefixed with a 1-column left
+// margin to align with infoCard) and the exact [startLine, endLine) range for
+// each data row so mouse hit regions and viewport cursors stay aligned even
+// when cells wrap onto multiple lines.
+func renderStyledTable(
+	headers []string, rows [][]string, w, selectedIdx int, focused bool,
+) ([]string, [][2]int) {
+	boxW := max(w-2, 24)
+	borderStyle := theme.CardBorder
+	if focused {
+		borderStyle = theme.CardBorderFocus
+	}
+
+	safeRows := make([][]string, len(rows))
+	for r, row := range rows {
+		cp := make([]string, len(row))
+		for c, cell := range row {
+			val := theme.PlainText(cell)
+			if c == 0 {
+				if focused && r == selectedIdx {
+					val = "▸ " + val
+				} else {
+					val = "  " + val
+				}
+			}
+			cp[c] = val
+		}
+		safeRows[r] = cp
+	}
+
+	safeHeaders := make([]string, len(headers))
+	for i, h := range headers {
+		if i == 0 {
+			safeHeaders[i] = "  " + theme.PlainText(h)
+		} else {
+			safeHeaders[i] = theme.PlainText(h)
+		}
+	}
+
+	t := table.New().
+		Border(lipgloss.RoundedBorder()).
+		BorderStyle(borderStyle).
+		BorderTop(true).
+		BorderBottom(true).
+		BorderLeft(true).
+		BorderRight(true).
+		BorderHeader(true).
+		BorderColumn(true).
+		BorderRow(true).
+		Width(boxW).
+		Wrap(true).
+		Headers(safeHeaders...).
+		Rows(safeRows...).
+		StyleFunc(func(row, _ int) lipgloss.Style {
+			if row == table.HeaderRow {
+				return theme.TableHeader.Padding(0, 1)
+			}
+			if focused && row == selectedIdx {
+				return theme.TableSelected.Padding(0, 1)
+			}
+			return theme.TableRow.Padding(0, 1)
+		})
+
+	raw := strings.Split(t.Render(), "\n")
+	lines := make([]string, len(raw))
+	for i, line := range raw {
+		lines[i] = " " + line
+	}
+
+	// Parse [start, end) line ranges for each data row using the rounded border
+	// glyphs (header separator '├', row separators '├', bottom border '╰').
+	ranges := make([][2]int, 0, len(rows))
+	if len(rows) > 0 {
+		inBody := false
+		rowStart := -1
+		for i, line := range raw {
+			plain := strings.TrimSpace(ansi.Strip(line))
+			if strings.HasPrefix(plain, "├") {
+				if !inBody {
+					inBody = true
+					rowStart = i + 1
+				} else {
+					if rowStart >= 0 && rowStart < i {
+						ranges = append(ranges, [2]int{rowStart, i})
+					}
+					rowStart = i + 1
+				}
+			} else if strings.HasPrefix(plain, "╰") {
+				if inBody && rowStart >= 0 && rowStart < i {
+					ranges = append(ranges, [2]int{rowStart, i})
+				}
+				break
+			}
+		}
+	}
+	return lines, ranges
+}
+
+// wrapCardLines wraps text to fit inside an infoCard of inner width innerW,
+// prefixing each line with a leading space and applying style.
+func wrapCardLines(style lipgloss.Style, text string, innerW int) []string {
+	wrapW := max(12, innerW-2)
+	wrapped := ansi.Wrap(text, wrapW, "")
+	raw := strings.Split(wrapped, "\n")
+	out := make([]string, 0, len(raw))
+	for _, line := range raw {
+		out = append(out, " "+style.Render(line))
+	}
+	return out
+}
+
+// wrapMonoCardLines wraps long unbreakable strings (like SSH fingerprints or
+// Tor onion addresses) into fixed-width monospace lines inside an infoCard.
+func wrapMonoCardLines(text string, innerW int) []string {
+	lineW := max(12, innerW-2)
+	var out []string
+	for len(text) > 0 {
+		end := min(lineW, len(text))
+		out = append(out, " "+theme.Mono.Render(text[:end]))
+		text = text[end:]
+	}
+	return out
+}
+
+// kvGrid formats key-value pairs into aligned rows suitable for infoCard.
+// Uses a 2-column layout when innerW >= 54 and falls back to 1 column on
+// narrow panes.
+func kvGrid(pairs [][2]string, innerW int) []string {
+	if len(pairs) == 0 {
+		return nil
+	}
+	if innerW < 54 {
+		maxK := 0
+		for _, kv := range pairs {
+			if w := lipgloss.Width(kv[0]); w > maxK {
+				maxK = w
+			}
+		}
+		rows := make([]string, 0, len(pairs))
+		for _, kv := range pairs {
+			lbl := pad(kv[0], maxK+2)
+			rows = append(rows, " "+theme.Label.Render(lbl)+theme.Value.Render(kv[1]))
+		}
+		return rows
+	}
+
+	colW := (innerW - 3) / 2
+	leftMaxK, rightMaxK := 0, 0
+	for i, kv := range pairs {
+		w := lipgloss.Width(kv[0])
+		if i%2 == 0 && w > leftMaxK {
+			leftMaxK = w
+		} else if i%2 == 1 && w > rightMaxK {
+			rightMaxK = w
+		}
+	}
+	rows := make([]string, 0, (len(pairs)+1)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		l := pairs[i]
+		lCell := theme.Label.Render(pad(l[0], leftMaxK+2)) + theme.Value.Render(l[1])
+		lCell = clampLine(lCell, colW)
+		if i+1 < len(pairs) {
+			r := pairs[i+1]
+			rCell := theme.Label.Render(pad(r[0], rightMaxK+2)) + theme.Value.Render(r[1])
+			rCell = clampLine(rCell, colW)
+			rows = append(rows, " "+lCell+" "+rCell)
+		} else {
+			rows = append(rows, " "+lCell)
+		}
+	}
+	return rows
 }
 
 func (p *paneBuilder) blank() *paneBuilder {
@@ -211,14 +430,6 @@ func (p *paneBuilder) input(
 	return p
 }
 
-func (p *paneBuilder) buttons(
-	labels []string, activeIdx int, focused bool,
-) *paneBuilder {
-	p.lines = append(p.lines,
-		renderButtons(labels, activeIdx, focused, p.w))
-	return p
-}
-
 func (p *paneBuilder) appendError(
 	errMsg string,
 ) *paneBuilder {
@@ -275,20 +486,32 @@ func (p *paneBuilder) renderWithBottomButtons(
 	focused bool, h int,
 	disabled ...int,
 ) string {
-	btnLine := renderButtons(
-		labels, activeIdx, focused, p.w, disabled...)
+	btnSample := renderButtons(labels, activeIdx, focused, p.w, disabled...)
+	btnH := lipgloss.Height(btnSample)
 	rows := strings.Split(strings.Join(p.lines, "\n"), "\n")
-	room := max(h-lipgloss.Height(btnLine), 0)
+	room := max(h-btnH, 0)
 	rows = rows[:min(len(rows), room)]
 	for len(rows) < room {
 		rows = append(rows, "")
 	}
+	btnLine := renderButtonsWithHits(
+		p.ctx, len(rows), hitButton, "",
+		labels, activeIdx, focused, p.w, disabled...)
 	return strings.Join(append(rows, btnLine), "\n")
 }
 
 // ── Shared button renderer ───────────────────────────────
 
 func renderButtons(
+	labels []string, activeIdx int,
+	focused bool, w int,
+	disabled ...int,
+) string {
+	return renderButtonsWithHits(nil, 0, hitNone, "", labels, activeIdx, focused, w, disabled...)
+}
+
+func renderButtonsWithHits(
+	ctx *ScreenContext, localY int, kind hitKind, arg string,
 	labels []string, activeIdx int,
 	focused bool, w int,
 	disabled ...int,
@@ -325,35 +548,39 @@ func renderButtons(
 	}
 
 	var parts []string
+	curX := 1 // PaddingLeft(1)
 	for i, label := range labels {
-		if slices.Contains(disabled, i) {
-			parts = append(parts,
-				lipgloss.NewStyle().
-					Foreground(theme.ColorGrayed).
-					Width(widths[i]).
-					AlignHorizontal(lipgloss.Center).
-					Render(label))
-			continue
-		}
-
-		isActive := focused && activeIdx == i
-		if isActive {
-			parts = append(parts,
-				theme.BtnFocused.
-					Width(widths[i]).
-					AlignHorizontal(lipgloss.Center).
-					Render(label))
+		isDisabled := slices.Contains(disabled, i)
+		var rendered string
+		if isDisabled {
+			rendered = lipgloss.NewStyle().
+				Foreground(theme.ColorGrayed).
+				Background(theme.ColorSurface).
+				Width(widths[i]).
+				AlignHorizontal(lipgloss.Center).
+				Render(label)
+		} else if focused && activeIdx == i {
+			rendered = theme.BtnFocused.
+				Width(widths[i]).
+				AlignHorizontal(lipgloss.Center).
+				Render(label)
 		} else {
-			parts = append(parts,
-				theme.BtnNormal.
-					Width(widths[i]).
-					AlignHorizontal(lipgloss.Center).
-					Render(label))
+			rendered = theme.BtnNormal.
+				Width(widths[i]).
+				AlignHorizontal(lipgloss.Center).
+				Render(label)
 		}
-	}
-	// Join complete button blocks so a wrapped label cannot split the row.
-	for i := 1; i < len(parts); i++ {
-		parts[i] = lipgloss.NewStyle().PaddingLeft(2).Render(parts[i])
+		btnVisW := lipgloss.Width(rendered)
+		btnVisH := lipgloss.Height(rendered)
+		if !isDisabled && kind != hitNone {
+			ctx.addContentHit(2, kind, i, arg, curX, localY, btnVisW, btnVisH)
+		}
+		if i > 0 {
+			parts = append(parts, lipgloss.NewStyle().PaddingLeft(2).Render(rendered))
+		} else {
+			parts = append(parts, rendered)
+		}
+		curX += btnVisW + 2
 	}
 	return lipgloss.NewStyle().PaddingLeft(1).Render(lipgloss.JoinHorizontal(lipgloss.Top, parts...))
 }

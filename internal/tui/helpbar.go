@@ -25,6 +25,9 @@ func renderBindings(
 }
 
 func (m Model) currentBindings() []key.Binding {
+	if m.activeModal() != nil {
+		return modalBindings()
+	}
 	hasTabs := m.hasDetailTabs()
 
 	// Sidebar focused

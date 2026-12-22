@@ -2,11 +2,13 @@ package tui
 
 import (
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
@@ -19,20 +21,12 @@ import (
 )
 
 // ── SystemHomeScreen ──────────────────────────────────
-// Section home for System. Three focus zones: the buttons, the Promises
-// card's buttons while it shows any, and the scrollable service list with
-// hotkey actions.
+// Section home for System. Three focus zones top-to-bottom: the scrollable
+// service list with inline action chips & hotkeys, the Promises card's buttons
+// while it shows any, and the bottom action buttons.
 //
-// Buttons are dynamic and only actionable ones appear. Updates,
-// Accounts and Settings always show, and Reboot shows when required.
-// Updates opens Node Updates, which stays reachable for a saved
-// update, and Update Packages.
-//
-// The screen owns its confirms. svcConfirm and sysConfirm live
-// here. When active, they intercept all keys and show a y/n
-// prompt in the view and helpbar. It also owns the package
-// update the Updates tab starts, so the update and its result
-// outlive that tab.
+// Confirmations (svcConfirm, sysConfirm) present as centered floating modals
+// composited over the screen via Lip Gloss v2 Compositor/Layer.
 
 const (
 	sysHomeZoneButtons  = 0
@@ -40,9 +34,9 @@ const (
 	sysHomeZoneCard     = 2
 )
 
-// sysHomeZoneOrder is the way down the screen: the top row, Services, then
-// the Promises card's buttons. Up goes back the same way.
-var sysHomeZoneOrder = []int{sysHomeZoneButtons, sysHomeZoneServices, sysHomeZoneCard}
+// sysHomeZoneOrder is the way down the screen: Services, the Promises card's
+// buttons, then the bottom row. Up goes back the same way.
+var sysHomeZoneOrder = []int{sysHomeZoneServices, sysHomeZoneCard, sysHomeZoneButtons}
 
 // sysBtn identifies a logical button action independent
 // of its position in the dynamic button bar.
@@ -50,7 +44,6 @@ type sysBtn int
 
 const (
 	sysBtnUpdates sysBtn = iota
-	sysBtnAccounts
 	sysBtnSettings
 	sysBtnReboot
 )
@@ -66,8 +59,9 @@ type SystemHomeScreen struct {
 	cardBtn promiseBtn
 
 	// Confirmed service identity is independent of the cursor.
-	svcConfirm *servicecontrol.Request
-	sysConfirm string // "Reboot"
+	svcConfirm   *servicecontrol.Request
+	sysConfirm   string // "Reboot"
+	modalConfirm bool   // focused button inside the floating modal (false=Cancel, true=Confirm)
 
 	// Background service action in progress
 	svcPending *serviceAttempt
@@ -76,20 +70,84 @@ type SystemHomeScreen struct {
 	pkgPending *packageAttempt
 	pkgResult  string
 	// pkgLog is the service of a package update that failed or ended
-	// without a result. Its journal says more than the screen does, and the
-	// Updates tab offers the l key for it.
+	// without a result.
 	pkgLog         string
 	rebootPending  *rebootAttempt
 	rebootResult   string
 	rebootAccepted bool
 	putBackPending *putBackAttempt
 	putBackResult  string
+
+	// Persistent viewport for mouse wheel & keyboard scrolling of cards.
+	vp           viewport.Model
+	followCursor bool
 }
 
 func NewSystemHomeScreen(
 	ctx *ScreenContext,
 ) *SystemHomeScreen {
-	return &SystemHomeScreen{ctx: ctx}
+	vp := viewport.New()
+	vp.FillHeight = true
+	vp.MouseWheelEnabled = true
+	vp.MouseWheelDelta = 3
+	return &SystemHomeScreen{
+		ctx:       ctx,
+		focusZone: sysHomeZoneServices,
+		vp:        vp,
+	}
+}
+
+// ── Floating Modal Provider ─────────────────────────────
+
+func (s *SystemHomeScreen) ActiveModal() *ModalSpec {
+	if s.svcConfirm != nil {
+		action := s.svcConfirm.Action()
+		svc := s.svcConfirm.Service()
+		capAction := strings.ToUpper(action[:1]) + action[1:]
+		body := fmt.Sprintf("Are you sure you want to %s the %s service?", action, svc)
+		if svc == "ssh" && (action == "stop" || action == "restart") {
+			body += "\n\nModifying ssh may interrupt active remote sessions."
+		}
+		return &ModalSpec{
+			Title:        fmt.Sprintf("%s %s?", capAction, svc),
+			Body:         body,
+			ConfirmLabel: capAction,
+			CancelLabel:  "Cancel",
+			Danger:       action == "stop" || action == "restart",
+			FocusConfirm: s.modalConfirm,
+		}
+	}
+	if s.sysConfirm == "Reboot" {
+		return &ModalSpec{
+			Title:        "Reboot this node?",
+			Body:         "The server will restart and your SSH connection will close. Reconnect once the node comes back online.",
+			ConfirmLabel: "Reboot",
+			CancelLabel:  "Cancel",
+			Danger:       true,
+			FocusConfirm: s.modalConfirm,
+		}
+	}
+	return nil
+}
+
+func (s *SystemHomeScreen) ToggleModalFocus(confirm bool) {
+	s.modalConfirm = confirm
+}
+
+func (s *SystemHomeScreen) HandleModalAction(confirm bool) (Screen, tea.Cmd) {
+	if s.svcConfirm != nil {
+		if confirm {
+			return s.handleSvcConfirm("y")
+		}
+		return s.handleSvcConfirm("n")
+	}
+	if s.sysConfirm != "" {
+		if confirm {
+			return s.handleSysConfirm("y")
+		}
+		return s.handleSysConfirm("n")
+	}
+	return s, nil
 }
 
 // ── Screen interface ────────────────────────────────────
@@ -98,10 +156,102 @@ func (s *SystemHomeScreen) Init() tea.Cmd {
 	return nil
 }
 
+func (s *SystemHomeScreen) HandleWheel(delta int) (Screen, tea.Cmd) {
+	s.followCursor = false
+	if delta < 0 {
+		s.vp.ScrollUp(-delta)
+	} else if delta > 0 {
+		s.vp.ScrollDown(delta)
+	}
+	return s, nil
+}
+
+func (s *SystemHomeScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	switch hit.Kind {
+	case hitButton:
+		actions := s.buttonActions()
+		if hit.Idx >= 0 && hit.Idx < len(actions) {
+			s.focusZone = sysHomeZoneButtons
+			s.btnIdx = hit.Idx
+			return s.activateTopButton(actions[hit.Idx])
+		}
+	case hitServiceRow:
+		if hit.Idx >= 0 && hit.Idx < s.svcCount() {
+			s.focusZone = sysHomeZoneServices
+			s.svcCursor = hit.Idx
+			s.followCursor = true
+		}
+	case hitServiceAction:
+		if hit.Idx >= 0 && hit.Idx < s.svcCount() {
+			s.focusZone = sysHomeZoneServices
+			s.svcCursor = hit.Idx
+			s.followCursor = true
+			return s.triggerServiceAction(hit.Idx, hit.Arg)
+		}
+	case hitPromiseButton:
+		card := promiseButtons(s.ctx.Status)
+		if hit.Idx >= 0 && hit.Idx < len(card) {
+			s.focusZone = sysHomeZoneCard
+			s.cardBtn = card[hit.Idx]
+			return s.activatePromiseButton(card[hit.Idx])
+		}
+	}
+	return s, nil
+}
+
+func (s *SystemHomeScreen) triggerServiceAction(idx int, action string) (Screen, tea.Cmd) {
+	if action == "logs" {
+		svc := servicecontrol.Unit(s.svcName(idx))
+		if svc == "" {
+			return s, nil
+		}
+		return s, showJournal(s.ctx, svc, tabMain, systemRefreshMsg{})
+	}
+	if s.svcPending != nil {
+		return s, nil
+	}
+	request, err := servicecontrol.New(s.svcName(idx), action)
+	if err == nil {
+		s.svcConfirm = &request
+		s.modalConfirm = false
+	}
+	return s, nil
+}
+
+func (s *SystemHomeScreen) activateTopButton(btn sysBtn) (Screen, tea.Cmd) {
+	switch btn {
+	case sysBtnUpdates:
+		return s, openUpdatesCmd(s)
+	case sysBtnSettings:
+		return s, openSettingsCmd(s.ctx)
+	case sysBtnReboot:
+		if s.rebootPending == nil && !s.rebootAccepted {
+			s.sysConfirm = "Reboot"
+			s.modalConfirm = false
+		}
+	}
+	return s, nil
+}
+
+func (s *SystemHomeScreen) activatePromiseButton(btn promiseBtn) (Screen, tea.Cmd) {
+	switch btn {
+	case promiseBtnPutBack:
+		return s, s.startPutBack()
+	case promiseBtnCheckAgain:
+		if !s.ctx.PromisesAsking {
+			return s, requestPromisesCmd
+		}
+	case promiseBtnDetails:
+		return s, openPromiseDetailsCmd(s.ctx)
+	}
+	return s, nil
+}
+
 func (s *SystemHomeScreen) HandleKey(
 	keyStr string, msg tea.KeyPressMsg,
 ) (Screen, tea.Cmd) {
-	// Confirm dialogs intercept all keys
+	// Confirm dialogs intercept all keys (also handled by Model modal layer,
+	// kept here so unit tests calling HandleKey directly keep working).
 	if s.svcConfirm != nil {
 		return s.handleSvcConfirm(keyStr)
 	}
@@ -155,109 +305,90 @@ func (s *SystemHomeScreen) HandleKey(
 	case "up":
 		if s.focusZone == sysHomeZoneServices && s.svcCursor > 0 {
 			s.svcCursor--
+			s.followCursor = true
 			return s, nil
 		}
 		if !s.moveZone(-1) && s.ctx.HasTabs {
 			return s, emitFocusTabBar
 		}
+		s.followCursor = true
 		return s, nil
-	case "down", "tab":
+	case "down":
 		if s.focusZone == sysHomeZoneServices && s.svcCursor < s.svcCount()-1 {
 			s.svcCursor++
+			s.followCursor = true
 			return s, nil
 		}
 		s.moveZone(1)
+		s.followCursor = true
+		return s, nil
+	case "tab":
+		if s.focusZone == sysHomeZoneButtons && s.btnIdx < maxBtn {
+			s.btnIdx++
+			return s, nil
+		}
+		s.moveZone(1)
+		s.followCursor = true
+		return s, nil
+	case "pgup":
+		s.followCursor = false
+		s.vp.PageUp()
+		return s, nil
+	case "pgdown":
+		s.followCursor = false
+		s.vp.PageDown()
 		return s, nil
 	case "shift+tab":
 		if !s.moveZone(-1) && s.ctx.HasTabs {
 			return s, emitFocusTabBar
 		}
+		s.followCursor = true
 		return s, nil
 	case "r":
 		if s.focusZone == sysHomeZoneServices {
-			request, err := servicecontrol.New(s.svcName(s.svcCursor), "restart")
-			if err == nil {
-				s.svcConfirm = &request
-			}
+			return s.triggerServiceAction(s.svcCursor, "restart")
 		}
 		return s, nil
 	case "s":
 		if s.focusZone == sysHomeZoneServices {
-			request, err := servicecontrol.New(s.svcName(s.svcCursor), "stop")
-			if err == nil {
-				s.svcConfirm = &request
-			}
+			return s.triggerServiceAction(s.svcCursor, "stop")
 		}
 		return s, nil
 	case "a":
 		if s.focusZone == sysHomeZoneServices {
-			request, err := servicecontrol.New(s.svcName(s.svcCursor), "start")
-			if err == nil {
-				s.svcConfirm = &request
-			}
+			return s.triggerServiceAction(s.svcCursor, "start")
 		}
 		return s, nil
 	case "l":
 		if s.focusZone == sysHomeZoneServices {
-			svc := servicecontrol.Unit(s.svcName(s.svcCursor))
-			if svc == "" {
-				return s, nil
-			}
-			return s, showJournal(svc, systemRefreshMsg{})
+			return s.triggerServiceAction(s.svcCursor, "logs")
 		}
 		return s, nil
 	case "backspace":
 		return s, emitFocusSidebar
 	case "enter":
 		if s.focusZone == sysHomeZoneCard {
-			switch card[cardIdx] {
-			case promiseBtnPutBack:
-				return s, s.startPutBack()
-			case promiseBtnCheckAgain:
-				if !s.ctx.PromisesAsking {
-					return s, requestPromisesCmd
-				}
-			case promiseBtnDetails:
-				return s, openPromiseDetailsCmd(s.ctx)
-			}
-			return s, nil
+			return s.activatePromiseButton(card[cardIdx])
 		}
-		if s.focusZone == sysHomeZoneButtons &&
-			s.btnIdx < len(actions) {
-			switch actions[s.btnIdx] {
-			case sysBtnUpdates:
-				return s, openUpdatesCmd(s)
-			case sysBtnAccounts:
-				return s, openAccountsCmd(s.ctx)
-			case sysBtnSettings:
-				return s, openSettingsCmd(s.ctx)
-			case sysBtnReboot:
-				if s.rebootPending == nil && !s.rebootAccepted {
-					s.sysConfirm = "Reboot"
-				}
-			}
+		if s.focusZone == sysHomeZoneButtons && s.btnIdx < len(actions) {
+			return s.activateTopButton(actions[s.btnIdx])
 		}
 		return s, nil
 	}
 	return s, nil
 }
 
-// zone is the zone that has the focus. The card's buttons come and go with
-// the answers, and a card that has no button left for the focus leaves it on
-// the top row.
+// zone is the zone that has the focus.
 func (s *SystemHomeScreen) zone() int {
 	if s.focusZone == sysHomeZoneCard {
 		if _, ok := s.cardButton(promiseButtons(s.ctx.Status)); !ok {
-			return sysHomeZoneButtons
+			return sysHomeZoneServices
 		}
 	}
 	return s.focusZone
 }
 
-// cardButton is the place in the row of the card's focused button. When
-// that button went away under the focus, the focus goes to one that writes
-// nothing, never to Put back: Enter must not start a change the owner did
-// not move to. With no such button the card has no focus.
+// cardButton is the place in the row of the card's focused button.
 func (s *SystemHomeScreen) cardButton(card []promiseBtn) (int, bool) {
 	if i := slices.Index(card, s.cardBtn); i >= 0 {
 		return i, true
@@ -266,8 +397,7 @@ func (s *SystemHomeScreen) cardButton(card []promiseBtn) (int, bool) {
 	return max(i, 0), i >= 0
 }
 
-// moveZone moves the focus one zone down (1) or up (-1) the screen's order,
-// past a zone that has nothing to focus. It reports whether it moved.
+// moveZone moves the focus one zone down (1) or up (-1) the screen's order.
 func (s *SystemHomeScreen) moveZone(step int) bool {
 	at := slices.Index(sysHomeZoneOrder, s.focusZone)
 	for i := at + step; i >= 0 && i < len(sysHomeZoneOrder); i += step {
@@ -281,11 +411,8 @@ func (s *SystemHomeScreen) moveZone(step int) bool {
 		case sysHomeZoneButtons:
 			s.btnIdx = 0
 		case sysHomeZoneCard:
-			// Moving to the card is the owner's own choice of its first
-			// button.
 			s.cardBtn = promiseButtons(s.ctx.Status)[0]
 		case sysHomeZoneServices:
-			// Coming up from the card lands on the last service.
 			s.svcCursor = 0
 			if step < 0 {
 				s.svcCursor = s.svcCount() - 1
@@ -303,6 +430,7 @@ func (s *SystemHomeScreen) handleSvcConfirm(
 ) (Screen, tea.Cmd) {
 	request := s.svcConfirm
 	s.svcConfirm = nil
+	s.modalConfirm = false
 	if keyStr == "y" && request != nil {
 		attempt := &serviceAttempt{request: *request}
 		s.svcPending, s.svcResult = attempt, ""
@@ -316,6 +444,7 @@ func (s *SystemHomeScreen) handleSysConfirm(
 ) (Screen, tea.Cmd) {
 	action := s.sysConfirm
 	s.sysConfirm = ""
+	s.modalConfirm = false
 	if keyStr == "y" && action == "Reboot" {
 		if s.rebootPending != nil || s.rebootAccepted {
 			return s, nil
@@ -335,96 +464,95 @@ func (s *SystemHomeScreen) HandleMsg(
 
 // ── View ────────────────────────────────────────────────
 
+type deferredHit struct {
+	z    int
+	kind hitKind
+	idx  int
+	arg  string
+	x    int
+	y    int // line index within midLines
+	w    int
+	h    int
+}
+
 func (s *SystemHomeScreen) View(
 	w, h int,
 ) string {
 	isFocused := s.ctx.ContentFocused
 	status := s.ctx.Status
 
-	boxW := w - 4
-	if boxW < 30 {
-		boxW = 30
-	}
+	boxW := max(w-2, 30)
+	innerW := boxW - 2 // inside left/right border chars
 
-	border := theme.CardBorder
-	titleStyle := lipgloss.NewStyle().
-		Foreground(theme.ColorPrimary).
-		Bold(true)
-
-	// ── Fixed header (version + buttons) ─────────
+	// ── Fixed header (app title + version + live status badge + banners) ─
 	var headerLines []string
 	headerLines = append(headerLines, "")
 
-	// A development build's version is not a release number, so it gets no
-	// "v" in front.
-	verText := "Virtual Private Node " + s.ctx.Version
-	if release.ValidVersion(s.ctx.Version) {
-		verText = "Virtual Private Node v" + s.ctx.Version
+	ver := s.ctx.Version
+	if release.ValidVersion(ver) {
+		ver = "v" + ver
 	}
-	headerLines = append(headerLines,
-		centerPad(theme.Action.Render(verText), w))
-
-	if s.hasUpdate() {
-		updateText := "Update available: v" +
-			s.ctx.offeredRelease()
-		headerLines = append(headerLines,
-			centerPad(
-				lipgloss.NewStyle().
-					Foreground(theme.ColorUpdate).
-					Render(updateText), w))
+	titleLeft := " " + theme.Header.Render("Virtual Private Node")
+	if ver != "" {
+		titleLeft += " " + theme.Dim.Render(ver)
 	}
+	statusBadge := ""
+	badgeShowsReboot := false
+	switch {
+	case s.ctx.offeredRelease() != "":
+		statusBadge = theme.BadgeSuccess.Render("↑ v" + s.ctx.offeredRelease() + " available")
+	case status != nil && status.SystemWarning():
+		statusBadge = theme.BadgeDanger.Render("● Attention needed")
+	case status != nil && status.Reboot.Known() && status.Reboot.Value.Required:
+		statusBadge = theme.BadgeWarn.Render("↻ Reboot required")
+		badgeShowsReboot = true
+	case status != nil:
+		statusBadge = theme.BadgeSuccess.Render("● Online")
+	}
+	if statusBadge != "" {
+		rightPart := statusBadge + " "
+		gap := w - lipgloss.Width(titleLeft) - lipgloss.Width(rightPart)
+		if gap >= 1 {
+			headerLines = append(headerLines, titleLeft+strings.Repeat(" ", gap)+rightPart)
+		} else {
+			headerLines = append(headerLines, clampLine(titleLeft, w))
+		}
+	} else {
+		headerLines = append(headerLines, clampLine(titleLeft, w))
+	}
+	headerLines = append(headerLines, " "+theme.Rule.Render(strings.Repeat("─", max(1, w-2))))
 
-	// A restart that waits for the night is news, not a broken promise, so
-	// it stands under the version. The TUI reads the flag itself. When the
-	// nightly run starts next and whether the restart is late are vpnd's
-	// answers, and without them the line says only that a restart is
-	// required.
+	// Compact status notices (scheduled reboot countdown when not already
+	// covered by the title badge, plus action results).
+	var notices []string
 	if status != nil {
 		restart := status.Promises.Value.Restart
 		if r := status.Reboot; r.Known() && r.Value.Required && !restart.Late {
-			line := "Reboot required"
-			if !restart.Automatic.IsZero() {
-				line += ", automatic " + inHours(time.Until(restart.Automatic))
+			if !badgeShowsReboot || !restart.Automatic.IsZero() || !r.Fresh() {
+				line := "Reboot required"
+				if !restart.Automatic.IsZero() {
+					line += ", automatic " + inHours(time.Until(restart.Automatic))
+				}
+				notices = append(notices, " "+theme.BadgeWarn.Render("↻ "+observationText(r, line)))
 			}
-			headerLines = append(headerLines, centerPad(theme.Value.Render(observationText(r, line)), w))
 		}
 	}
-
-	headerLines = append(headerLines, "")
-
-	btnLabels := s.buttonLabels()
-
-	headerLines = append(headerLines,
-		renderButtons(
-			btnLabels, s.btnIdx,
-			isFocused &&
-				s.zone() == sysHomeZoneButtons, w))
-	headerLines = append(headerLines, "")
-
-	if s.sysConfirm != "" {
-		headerLines = append(headerLines,
-			" "+theme.Warning.Render(
-				fmt.Sprintf("%s? [y/n]",
-					s.sysConfirm)))
-		headerLines = append(headerLines, "")
-	}
-
 	if s.svcResult != "" {
-		result := lipgloss.NewStyle().Width(max(1, w-4)).Render(s.svcResult)
-		headerLines = append(headerLines, strings.Split(result, "\n")...)
-		headerLines = append(headerLines, "")
+		result := lipgloss.NewStyle().Foreground(theme.ColorText).Width(max(1, w-3)).Render(s.svcResult)
+		for _, line := range strings.Split(result, "\n") {
+			notices = append(notices, " "+line)
+		}
 	}
 	rebootText := s.rebootResult
 	if s.rebootPending != nil {
 		rebootText = "Requesting reboot..."
 	}
 	if rebootText != "" {
-		result := lipgloss.NewStyle().Width(max(1, w-4)).Render(rebootText)
-		headerLines = append(headerLines, strings.Split(result, "\n")...)
-		headerLines = append(headerLines, "")
+		result := lipgloss.NewStyle().Foreground(theme.ColorText).Width(max(1, w-3)).Render(rebootText)
+		for _, line := range strings.Split(result, "\n") {
+			notices = append(notices, " "+line)
+		}
 	}
-	// A running put back shows on its button. Without the button, as in a
-	// second TUI whose read offers nothing by then, a line says so.
 	putBackText := s.putBackResult
 	if s.putBackPending != nil {
 		putBackText = ""
@@ -433,213 +561,367 @@ func (s *SystemHomeScreen) View(
 		}
 	}
 	if putBackText != "" {
-		result := lipgloss.NewStyle().Width(max(1, w-5)).Render(theme.PlainText(putBackText))
+		result := lipgloss.NewStyle().Foreground(theme.ColorText).Width(max(1, w-3)).Render(theme.PlainText(putBackText))
 		for _, line := range strings.Split(result, "\n") {
-			headerLines = append(headerLines, " "+line)
+			notices = append(notices, " "+line)
 		}
-		headerLines = append(headerLines, "")
 	}
+	if len(notices) > 0 {
+		headerLines = append(headerLines, "")
+		headerLines = append(headerLines, notices...)
+	}
+	headerLines = append(headerLines, "")
+
 	header := strings.Join(headerLines, "\n")
 	headerH := strings.Count(header, "\n") + 1
 
-	// ── Scrollable middle (all cards) ────────────
+	// ── Scrollable middle (modern rounded cards) ─────────
 	var midLines []string
+	var vpHits []deferredHit
 
-	// Services card
-	midLines = append(midLines,
-		"  "+border.Render(
-			"┌"+strings.Repeat("─", boxW-2)+"┐"))
-
-	svcTitle := " Services"
-	svcTitlePad := boxW - 2 - len(svcTitle)
-	if svcTitlePad < 0 {
-		svcTitlePad = 0
+	// 1. Services card
+	svcFocused := isFocused && s.zone() == sysHomeZoneServices
+	svcBorder := theme.CardBorder
+	if svcFocused {
+		svcBorder = theme.CardBorderFocus
 	}
-	midLines = append(midLines,
-		"  "+border.Render("│")+
-			titleStyle.Render(svcTitle)+
-			strings.Repeat(" ", svcTitlePad)+
-			border.Render("│"))
 
 	names := app.StatusServices(s.ctx.moneroEnabled())
+	runningCount := 0
+	for _, name := range names {
+		if status != nil {
+			if obs := status.Services[name]; obs.Known() && obs.Value {
+				runningCount++
+			}
+		}
+	}
+	svcHeaderRight := ""
+	if status != nil {
+		svcHeaderRight = theme.Dim.Render(fmt.Sprintf("%d/%d active", runningCount, len(names)))
+	}
+	midLines = append(midLines,
+		" "+svcBorder.Render("╭"+strings.Repeat("─", innerW)+"╮"),
+		" "+svcBorder.Render("│")+cardHeaderLine("Services", svcHeaderRight, innerW)+svcBorder.Render("│"),
+	)
+
+	cursorLine := 0
 	for i, name := range names {
 		dot := theme.Dim.Render("?")
 		stateText := "unavailable"
+		stateStyle := theme.Dim
+		isRunning := false
+		known := false
 		if status != nil {
 			observation := status.Services[name]
 			if observation.Known() {
-				stateText = ""
-				dot = theme.RedDot.Render("●")
+				known = true
+				isRunning = observation.Value
 				if observation.Value {
 					dot = theme.GreenDot.Render("●")
+					stateText = "running"
+					stateStyle = theme.Success
+				} else {
+					dot = theme.RedDot.Render("●")
+					stateText = "stopped"
+					stateStyle = theme.Warning
 				}
 				if !observation.Fresh() {
-					dot = theme.Dim.Render("?")
+					dot = theme.AmberDot.Render("?")
 					stateText = "stale"
+					stateStyle = theme.Warn
 				}
 			}
 		}
 
-		isSelected := isFocused &&
-			s.focusZone == sysHomeZoneServices &&
-			s.svcCursor == i
+		isSelected := svcFocused && s.svcCursor == i
+		rowIdx := len(midLines)
+		if isSelected {
+			cursorLine = rowIdx
+		}
 
 		prefix := " "
-		style := theme.Value
+		nameStyle := theme.Value
 		if isSelected {
-			prefix = theme.NavActive.Render("▸")
-			style = theme.NavActive
+			prefix = theme.Accent.Render("▸")
+			nameStyle = theme.Accent
 		}
 
-		svcLine := prefix + " " + dot + " " +
-			style.Render(name)
-		if stateText != "" {
-			svcLine += " " + theme.Dim.Render(stateText)
-		}
+		leftPart := " " + prefix + " " + dot + " " + nameStyle.Render(pad(name, 10))
 		if s.svcPending != nil && s.svcPending.request.Service() == name {
-			svcLine += "  " +
-				theme.Dim.Render(servicePendingText(s.svcPending.request))
+			leftPart += " " + theme.Warn.Render(servicePendingText(s.svcPending.request))
+		} else if stateText != "" {
+			leftPart += " " + stateStyle.Render(stateText)
 		}
 
-		svcVis := lipgloss.Width(svcLine)
-		svcPad := boxW - 2 - svcVis
-		if svcPad < 0 {
-			svcPad = 0
-		}
-		midLines = append(midLines,
-			"  "+border.Render("│")+
-				svcLine+
-				strings.Repeat(" ", svcPad)+
-				border.Render("│"))
-	}
+		// Inline clickable action chips appear only on the selected service row
+		// so unselected rows stay calm and scannable.
+		var rowInner string
+		if isSelected {
+			type chipSpec struct {
+				label  string
+				action string
+				style  lipgloss.Style
+			}
+			var chips []chipSpec
+			if s.svcPending == nil {
+				if known && !isRunning {
+					chips = append(chips, chipSpec{"Start", "start", theme.ChipAccent})
+				} else {
+					chips = append(chips,
+						chipSpec{"Restart", "restart", theme.ChipAccent},
+						chipSpec{"Stop", "stop", theme.ChipDanger},
+					)
+				}
+			}
+			chips = append(chips, chipSpec{"Logs", "logs", theme.ChipAccent})
 
-	if s.svcConfirm != nil {
-		svc := s.svcConfirm.Service()
-		confirmLine := " " + theme.Warning.Render(
-			fmt.Sprintf(" %s %s? [y/n]",
-				s.svcConfirm.Action(), svc))
-		confirmVis := lipgloss.Width(confirmLine)
-		confirmPad := boxW - 2 - confirmVis
-		if confirmPad < 0 {
-			confirmPad = 0
+			var renderedChips []string
+			var chipWidths []int
+			chipsTotalW := 0
+			for ci, c := range chips {
+				r := c.style.Render(c.label)
+				rw := lipgloss.Width(r)
+				renderedChips = append(renderedChips, r)
+				chipWidths = append(chipWidths, rw)
+				chipsTotalW += rw
+				if ci > 0 {
+					chipsTotalW++ // 1-space gap
+				}
+			}
+
+			leftW := lipgloss.Width(leftPart)
+			if leftW+2+chipsTotalW+1 <= innerW {
+				gap := innerW - leftW - chipsTotalW - 1
+				rowInner = leftPart + strings.Repeat(" ", gap) + strings.Join(renderedChips, " ") + " "
+
+				// Register clickable hit box for the row (Z=1) and each chip (Z=2).
+				vpHits = append(vpHits, deferredHit{
+					z: 1, kind: hitServiceRow, idx: i,
+					x: 2, y: rowIdx, w: innerW, h: 1,
+				})
+				chipX := 2 + leftW + gap
+				for ci, c := range chips {
+					vpHits = append(vpHits, deferredHit{
+						z: 2, kind: hitServiceAction, idx: i, arg: c.action,
+						x: chipX, y: rowIdx, w: chipWidths[ci], h: 1,
+					})
+					chipX += chipWidths[ci] + 1
+				}
+			} else {
+				rowInner = pad(clampLine(leftPart, innerW), innerW)
+				vpHits = append(vpHits, deferredHit{
+					z: 1, kind: hitServiceRow, idx: i,
+					x: 2, y: rowIdx, w: innerW, h: 1,
+				})
+			}
+		} else {
+			rowInner = pad(clampLine(leftPart, innerW), innerW)
+			vpHits = append(vpHits, deferredHit{
+				z: 1, kind: hitServiceRow, idx: i,
+				x: 2, y: rowIdx, w: innerW, h: 1,
+			})
 		}
-		midLines = append(midLines,
-			"  "+border.Render("│")+
-				confirmLine+
-				strings.Repeat(" ", confirmPad)+
-				border.Render("│"))
+
+		midLines = append(midLines, " "+svcBorder.Render("│")+rowInner+svcBorder.Render("│"))
 	}
 
 	midLines = append(midLines,
-		"  "+border.Render(
-			"└"+strings.Repeat("─", boxW-2)+"┘"))
+		" "+svcBorder.Render("╰"+strings.Repeat("─", innerW)+"╯"),
+		"",
+	)
 
-	midLines = append(midLines, "")
-
-	// Promises card, shown only while it has something to say.
+	// 2. Promises card, shown only while it has something to say.
 	if status != nil {
-		if lines := promisesLines(status, boxW-3); len(lines) > 0 {
+		if lines := promisesLines(status, innerW-2); len(lines) > 0 {
+			promBorder := lipgloss.NewStyle().Foreground(theme.ColorDanger)
+			if isFocused && s.zone() == sysHomeZoneCard {
+				promBorder = theme.CardBorderFocus
+			}
 			midLines = append(midLines,
-				"  "+border.Render("┌"+strings.Repeat("─", boxW-2)+"┐"),
-				"  "+border.Render("│")+pad(titleStyle.Render(" Promises"), boxW-2)+border.Render("│"))
+				" "+promBorder.Render("╭"+strings.Repeat("─", innerW)+"╮"),
+				" "+promBorder.Render("│")+cardHeaderLine("Promises", theme.BadgeDanger.Render("warning"), innerW)+promBorder.Render("│"),
+			)
 			for _, line := range lines {
-				midLines = append(midLines, "  "+border.Render("│")+pad(clampLine(" "+line, boxW-2), boxW-2)+border.Render("│"))
+				midLines = append(midLines, " "+promBorder.Render("│")+pad(clampLine(" "+line, innerW), innerW)+promBorder.Render("│"))
 			}
 			if buttons := promiseButtons(status); len(buttons) > 0 {
 				at, _ := s.cardButton(buttons)
-				row := renderLabelButtons(s.promiseButtonLabels(buttons), at, isFocused && s.zone() == sysHomeZoneCard)
+				labels := s.promiseButtonLabels(buttons)
+				row, rects := renderLabelButtonsWithRects(labels, at, isFocused && s.zone() == sysHomeZoneCard)
+				midLines = append(midLines, " "+promBorder.Render("│")+strings.Repeat(" ", innerW)+promBorder.Render("│"))
+				btnY := len(midLines)
+				if isFocused && s.zone() == sysHomeZoneCard {
+					cursorLine = btnY
+				}
 				for _, r := range strings.Split(row, "\n") {
-					midLines = append(midLines, "  "+border.Render("│")+pad(clampLine(r, boxW-2), boxW-2)+border.Render("│"))
+					midLines = append(midLines, " "+promBorder.Render("│")+pad(clampLine(r, innerW), innerW)+promBorder.Render("│"))
+				}
+				for bi, rect := range rects {
+					vpHits = append(vpHits, deferredHit{
+						z: 2, kind: hitPromiseButton, idx: bi,
+						x: 2 + rect.x, y: btnY, w: rect.w, h: 1,
+					})
 				}
 			}
 			midLines = append(midLines,
-				"  "+border.Render("└"+strings.Repeat("─", boxW-2)+"┘"),
-				"")
+				" "+promBorder.Render("╰"+strings.Repeat("─", innerW)+"╯"),
+				"",
+			)
 		}
 	}
 
-	// Resources card
+	// 3. Resources card (with Bubbles v2 progress bars for Disk & RAM)
+	resBorder := theme.CardBorder
 	midLines = append(midLines,
-		"  "+border.Render(
-			"┌"+strings.Repeat("─", boxW-2)+"┐"))
-
-	resTitle := " Resources"
-	resTitlePad := boxW - 2 - len(resTitle)
-	if resTitlePad < 0 {
-		resTitlePad = 0
-	}
-	midLines = append(midLines,
-		"  "+border.Render("│")+
-			titleStyle.Render(resTitle)+
-			strings.Repeat(" ", resTitlePad)+
-			border.Render("│"))
-
+		" "+resBorder.Render("╭"+strings.Repeat("─", innerW)+"╮"),
+		" "+resBorder.Render("│")+cardHeaderLine("Resources", "", innerW)+resBorder.Render("│"),
+	)
 	if status != nil {
-		resRows := []string{
-			" " + theme.Label.Render("Disk: ") +
-				theme.Value.Render(
-					observationText(status.Disk, fmt.Sprintf("%s / %s (%s)",
-						bytesize.Format(status.Disk.Value.UsedBytes),
-						bytesize.Format(status.Disk.Value.TotalBytes),
-						status.Disk.Value.Percent))),
-			" " + theme.Label.Render("RAM:  ") +
-				theme.Value.Render(
-					observationText(status.Memory, fmt.Sprintf("%s / %s (%s)",
-						bytesize.Format(status.Memory.Value.UsedBytes),
-						bytesize.Format(status.Memory.Value.TotalBytes),
-						status.Memory.Value.Percent))),
-		}
+		diskLabel := " " + theme.Label.Render("Disk: ") +
+			theme.Value.Render(
+				observationText(status.Disk, fmt.Sprintf("%s / %s (%s)",
+					bytesize.Format(status.Disk.Value.UsedBytes),
+					bytesize.Format(status.Disk.Value.TotalBytes),
+					status.Disk.Value.Percent)))
+		ramLabel := " " + theme.Label.Render("RAM:  ") +
+			theme.Value.Render(
+				observationText(status.Memory, fmt.Sprintf("%s / %s (%s)",
+					bytesize.Format(status.Memory.Value.UsedBytes),
+					bytesize.Format(status.Memory.Value.TotalBytes),
+					status.Memory.Value.Percent)))
 
-		for _, rl := range resRows {
-			rlVis := lipgloss.Width(rl)
-			rlPad := boxW - 2 - rlVis
-			if rlPad < 0 {
-				rlPad = 0
-			}
+		diskPct := ratioBytes(status.Disk.Value.UsedBytes, status.Disk.Value.TotalBytes)
+		ramPct := ratioBytes(status.Memory.Value.UsedBytes, status.Memory.Value.TotalBytes)
+
+		barW := max(innerW-4, 14)
+		diskBar := " " + renderMetricBar(diskPct, status.Disk.Known(), barW)
+		ramBar := " " + renderMetricBar(ramPct, status.Memory.Known(), barW)
+
+		for _, rl := range []string{diskLabel, diskBar, "", ramLabel, ramBar} {
 			midLines = append(midLines,
-				"  "+border.Render("│")+
-					rl+
-					strings.Repeat(" ", rlPad)+
-					border.Render("│"))
+				" "+resBorder.Render("│")+pad(clampLine(rl, innerW), innerW)+resBorder.Render("│"))
 		}
 	} else {
-		loadLine := " " +
-			theme.Dim.Render(" Loading...")
-		loadVis := lipgloss.Width(loadLine)
-		loadPad := boxW - 2 - loadVis
-		if loadPad < 0 {
-			loadPad = 0
-		}
+		loadLine := " " + theme.Dim.Render("Loading system metrics...")
 		midLines = append(midLines,
-			"  "+border.Render("│")+
-				loadLine+
-				strings.Repeat(" ", loadPad)+
-				border.Render("│"))
+			" "+resBorder.Render("│")+pad(clampLine(loadLine, innerW), innerW)+resBorder.Render("│"))
 	}
-
-	midLines = append(midLines,
-		"  "+border.Render(
-			"└"+strings.Repeat("─", boxW-2)+"┘"))
+	midLines = append(midLines, " "+resBorder.Render("╰"+strings.Repeat("─", innerW)+"╯"))
 
 	midContent := strings.Join(midLines, "\n")
 
-	// ── Viewport ─────────────────────────────────
-	vpH := h - headerH
-	if vpH < 1 {
-		vpH = 1
+	// ── Persistent Viewport + Fixed Bottom Buttons ───────
+	btnLabels := s.buttonLabels()
+	btnFocused := isFocused && s.zone() == sysHomeZoneButtons
+	btnSample := renderButtons(btnLabels, s.btnIdx, btnFocused, w)
+	btnH := lipgloss.Height(btnSample)
+	spacer := 1
+	if h-headerH-btnH-spacer < 1 {
+		spacer = 0
+	}
+	vpH := max(h-headerH-btnH-spacer, 1)
+	vpRendered, yOff := renderPersistentViewport(
+		&s.vp, midContent, w, vpH, len(midLines),
+		cursorLine, s.followCursor && (svcFocused || (isFocused && s.zone() == sysHomeZoneCard)),
+	)
+
+	// Map visible viewport hits into screen coordinates.
+	for _, dh := range vpHits {
+		visY := dh.y - yOff
+		if visY >= 0 && visY < vpH {
+			s.ctx.addContentHit(dh.z, dh.kind, dh.idx, dh.arg, dh.x, headerH+visY, dh.w, dh.h)
+		}
 	}
 
-	// Services start at line 2 (top border + title)
-	cursorLine := 2 + s.svcCursor
+	btnRowY := headerH + vpH + spacer
+	btnLine := renderButtonsWithHits(
+		s.ctx, btnRowY, hitButton, "",
+		btnLabels, s.btnIdx, btnFocused, w,
+	)
 
-	vpRendered := renderViewport(
-		midContent, w, vpH, cursorLine,
-		len(midLines),
-		s.focusZone == sysHomeZoneServices &&
-			len(names) > 0)
+	return header + "\n" + vpRendered + strings.Repeat("\n", spacer+1) + btnLine
+}
 
-	// ── Assemble output ──────────────────────────
-	return header + "\n" + vpRendered
+func cardHeaderLine(title, right string, innerW int) string {
+	left := " " + theme.CardTitle.Render(title)
+	if right == "" {
+		return pad(clampLine(left, innerW), innerW)
+	}
+	rightPart := right + " "
+	gap := innerW - lipgloss.Width(left) - lipgloss.Width(rightPart)
+	if gap < 1 {
+		return pad(clampLine(left, innerW), innerW)
+	}
+	return left + strings.Repeat(" ", gap) + rightPart
+}
+
+func ratioBytes(used, total uint64) float64 {
+	if total == 0 {
+		return 0
+	}
+	r := float64(used) / float64(total)
+	if r < 0 {
+		return 0
+	}
+	if r > 1 {
+		return 1
+	}
+	return r
+}
+
+func metricBarColor(pct float64) color.Color {
+	switch {
+	case pct >= 0.90:
+		return theme.ColorDanger
+	case pct >= 0.75:
+		return theme.ColorWarn
+	default:
+		return theme.ColorBarFill
+	}
+}
+
+// renderSolidBar draws a thick full-cell solid bar of width cells using
+// matching foreground and background colors on █ (filled) and ░ (track) so
+// color terminals render a seamless full-height bar while plain-text/stripped
+// views still distinguish filled vs empty cells.
+func renderSolidBar(pct float64, fillColor color.Color, width int) string {
+	if width < 8 {
+		width = 8
+	}
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 1 {
+		pct = 1
+	}
+	filled := int(pct*float64(width) + 0.5)
+	if filled > width {
+		filled = width
+	}
+	if pct > 0 && filled == 0 {
+		filled = 1
+	}
+	empty := width - filled
+
+	fillStyle := lipgloss.NewStyle().Foreground(fillColor).Background(fillColor)
+	trackStyle := lipgloss.NewStyle().Foreground(theme.ColorBarTrack).Background(theme.ColorBarTrack)
+	return fillStyle.Render(strings.Repeat("█", filled)) + trackStyle.Render(strings.Repeat("░", empty))
+}
+
+func renderMetricBar(pct float64, known bool, width int) string {
+	if !known {
+		return renderSolidBar(0, theme.ColorBarTrack, width)
+	}
+	return renderSolidBar(pct, metricBarColor(pct), width)
+}
+
+func renderSyncBar(pct float64, synchronized bool, width int) string {
+	fill := theme.ColorBarFill
+	if synchronized || pct >= 1.0 {
+		fill = theme.ColorSuccess
+		pct = 1.0
+	}
+	return renderSolidBar(pct, fill, width)
 }
 
 // ── HelpBindings ────────────────────────────────────────
@@ -657,14 +939,31 @@ func (s *SystemHomeScreen) HelpBindings() []key.Binding {
 	if s.zone() == sysHomeZoneCard {
 		card := promiseButtons(s.ctx.Status)
 		i, _ := s.cardButton(card)
-		bindings := append(buttonNav(i), bind(theme.KeyUp, "services", "up"), kEnter, kQuit)
+		bindings := append(buttonNav(i), bind(theme.KeyUp, "services", "up"), bind(theme.KeyDown, "buttons", "down"), kEnter, kQuit)
 		if card[i] == promiseBtnCheckAgain && s.ctx.PromisesAsking ||
 			card[i] == promiseBtnPutBack && s.putBackPending != nil {
 			return withoutEnter(bindings)
 		}
 		return bindings
 	}
-	bindings := homeButtonBindings("services", s.btnIdx, s.ctx.HasTabs)
+	upLabel := "services"
+	if len(promiseButtons(s.ctx.Status)) > 0 {
+		upLabel = "promises"
+	}
+	var bindings []key.Binding
+	if s.btnIdx == 0 {
+		bindings = []key.Binding{
+			bind(theme.KeyLeft+"/"+theme.KeyBackspace, "sidebar", "left", "backspace"),
+			kRightButton,
+		}
+	} else {
+		bindings = []key.Binding{kLeftRightButtons}
+	}
+	bindings = append(bindings, bind(theme.KeyUp, upLabel, "up"), kEnter)
+	if s.btnIdx > 0 {
+		bindings = append(bindings, kBack)
+	}
+	bindings = append(bindings, kQuit)
 	actions := s.buttonActions()
 	blocked := s.btnIdx < len(actions) &&
 		actions[s.btnIdx] == sysBtnReboot && (s.rebootPending != nil || s.rebootAccepted)
@@ -676,7 +975,11 @@ func (s *SystemHomeScreen) HelpBindings() []key.Binding {
 
 func (s *SystemHomeScreen) serviceBindings() []key.Binding {
 	if s.svcPending != nil {
-		return []key.Binding{bind(theme.KeyUp+theme.KeyDown, "services", "up", "down"), bind("l", "logs", "l"), kShiftTabButtons, kSidebar, kBack, kQuit}
+		binds := []key.Binding{bind(theme.KeyUp+theme.KeyDown, "services", "up", "down"), bind("l", "logs", "l"), kTabButtons, kSidebar, kBack, kQuit}
+		if s.ctx.HasTabs {
+			binds = append(binds, kShiftTabBar)
+		}
+		return binds
 	}
 
 	binds := []key.Binding{
@@ -686,22 +989,18 @@ func (s *SystemHomeScreen) serviceBindings() []key.Binding {
 		bind("a", "start", "a"),
 		bind("l", "logs", "l"),
 	}
-	binds = append(binds, kShiftTabButtons, kSidebar, kBack, kQuit)
+	binds = append(binds, kTabButtons, kSidebar, kBack, kQuit)
 	return binds
 }
 
 // ── Helpers ─────────────────────────────────────────────
 
-// hasUpdate counts a release in the releases folder too, so the owner sees
-// it where updates are announced.
 func (s *SystemHomeScreen) hasUpdate() bool {
 	return s.ctx.offeredRelease() != ""
 }
 
 func (s *SystemHomeScreen) buttonActions() []sysBtn {
-	// Saved updates must remain reachable without release discovery, including
-	// after a reboot, failed startup, or a completed VPN binary replacement.
-	actions := []sysBtn{sysBtnUpdates, sysBtnAccounts, sysBtnSettings}
+	actions := []sysBtn{sysBtnUpdates, sysBtnSettings}
 	if s.rebootPending != nil || s.rebootAccepted ||
 		(s.ctx.Status != nil && s.ctx.Status.Reboot.Value.Required) {
 		actions = append(actions, sysBtnReboot)
@@ -711,7 +1010,6 @@ func (s *SystemHomeScreen) buttonActions() []sysBtn {
 
 var sysBtnLabel = map[sysBtn]string{
 	sysBtnUpdates:  "Updates",
-	sysBtnAccounts: "Accounts",
 	sysBtnSettings: "Settings",
 	sysBtnReboot:   "Reboot",
 }
@@ -747,8 +1045,6 @@ func (s *SystemHomeScreen) svcName(i int) string {
 	return ""
 }
 
-// The promises' broken forms, the card's red lines, in the order System
-// shows them.
 var promiseHeadlines = []struct{ promise, headline string }{
 	{api.PromiseFixes, "Security fixes may not arrive"},
 	{api.PromiseSSH, "SSH logins may not be protected"},
@@ -756,9 +1052,6 @@ var promiseHeadlines = []struct{ promise, headline string }{
 	{api.PromiseWayIn, "You could be locked out of your server"},
 }
 
-// promiseLine is the one fact a promise shows on the card: the first that
-// does not hold, or else the first vpn could not check. Details shows the
-// rest.
 func promiseLine(warnings []api.PromiseFact, promise string) (api.PromiseFact, bool) {
 	for _, answer := range []string{api.FactDoesNotHold, api.FactCannotTell} {
 		for _, f := range warnings {
@@ -770,13 +1063,6 @@ func promiseLine(warnings []api.PromiseFact, promise string) (api.PromiseFact, b
 	return api.PromiseFact{}, false
 }
 
-// promisesLines are the Promises card's lines, none while every fact holds
-// or before vpnd answered, when there is no fact. Each promise with a
-// warning gets its broken form in red, which sets the sidebar's dot, and one
-// line below. Then the sentences that name the button to press. The card
-// never repeats a control System already has. A late nightly run names
-// Update Packages, a late restart names Reboot, and a stopped Tor's line
-// names Services. room is the width a sentence has on the card.
 func promisesLines(status *statusSnapshot, room int) []string {
 	warnings := app.PromiseWarnings(status.Promises.Value)
 	var lines, sentences []string
@@ -788,8 +1074,6 @@ func promisesLines(status *statusSnapshot, room int) []string {
 		lines = append(lines,
 			theme.Warning.Render(observationText(status.Promises, p.headline)),
 			theme.Value.Render("  "+theme.PlainText(f.Line)))
-		// A sentence names a control only under the line it belongs to,
-		// and not for a fact vpn could not check.
 		switch {
 		case f.Answer != api.FactDoesNotHold:
 		case f.ID == api.FactNightlyRan:
@@ -801,7 +1085,6 @@ func promisesLines(status *statusSnapshot, room int) []string {
 	if len(lines) == 0 {
 		return nil
 	}
-	// Check again is named only while asking again can change an answer.
 	again := slices.ContainsFunc(warnings, func(f api.PromiseFact) bool { return f.Answer == api.FactCannotTell && !f.Stands })
 	steps := app.PutBackSteps(status.Promises.Value)
 	switch buttons := promiseButtons(status); {
@@ -829,11 +1112,6 @@ const (
 	promiseBtnDetails
 )
 
-// promiseButtons are the card's buttons, each shown only while a warning
-// offers it: Put back while a warning is a change of vpn's own files or
-// states, Check again while vpn could not check a fact, Details while a
-// warning has more to show than its line or stands behind another warning
-// of its promise, where the card does not show it.
 func promiseButtons(status *statusSnapshot) []promiseBtn {
 	if status == nil {
 		return nil
@@ -884,23 +1162,33 @@ func (s *SystemHomeScreen) promiseButtonLabels(buttons []promiseBtn) []string {
 	return labels
 }
 
-// renderLabelButtons draws a row of buttons, each as wide as its label.
-func renderLabelButtons(labels []string, activeIdx int, focused bool) string {
+type labelBtnRect struct {
+	x int
+	w int
+}
+
+func renderLabelButtonsWithRects(labels []string, activeIdx int, focused bool) (string, []labelBtnRect) {
 	parts := make([]string, len(labels))
+	rects := make([]labelBtnRect, len(labels))
+	curX := 1 // PaddingLeft(1)
 	for i, label := range labels {
 		style := theme.BtnNormal
 		if focused && activeIdx == i {
 			style = theme.BtnFocused
 		}
-		parts[i] = style.Width(lipgloss.Width(label) + 2).AlignHorizontal(lipgloss.Center).Render(label)
+		rendered := style.Width(lipgloss.Width(label) + 2).AlignHorizontal(lipgloss.Center).Render(label)
+		rw := lipgloss.Width(rendered)
+		rects[i] = labelBtnRect{x: curX, w: rw}
 		if i > 0 {
-			parts[i] = lipgloss.NewStyle().PaddingLeft(2).Render(parts[i])
+			parts[i] = lipgloss.NewStyle().PaddingLeft(2).Render(rendered)
+		} else {
+			parts[i] = rendered
 		}
+		curX += rw + 2
 	}
-	return lipgloss.NewStyle().PaddingLeft(1).Render(lipgloss.JoinHorizontal(lipgloss.Top, parts...))
+	return lipgloss.NewStyle().PaddingLeft(1).Render(lipgloss.JoinHorizontal(lipgloss.Top, parts...)), rects
 }
 
-// inHours says how far ahead a time is, to the nearest hour.
 func inHours(d time.Duration) string {
 	switch h := int(d.Round(time.Hour).Hours()); {
 	case d < time.Hour:

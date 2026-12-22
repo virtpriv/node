@@ -8,7 +8,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/virtpriv/node/internal/accountaccess"
 	"github.com/virtpriv/node/internal/app"
 	"github.com/virtpriv/node/internal/theme"
@@ -61,18 +60,20 @@ type AccountsScreen struct {
 	err                                   error
 	review                                *app.AccountKeyImport
 	resultErr                             error
-	scroll                                int
+	scroll, maxScroll                     int
 	focusZone, btnIdx, confirmIdx         int
 	information                           bool
 	configured                            bool
 }
 
-func NewAccountsScreen(ctx *ScreenContext) *AccountsScreen { return &AccountsScreen{ctx: ctx} }
-func (s *AccountsScreen) Init() tea.Cmd                    { return s.refresh() }
+func NewAccountsScreen(ctx *ScreenContext) *AccountsScreen {
+	return &AccountsScreen{ctx: ctx, focusZone: sshZoneKeys}
+}
+func (s *AccountsScreen) Init() tea.Cmd { return s.refresh() }
 
 func openAccountsCmd(ctx *ScreenContext) tea.Cmd {
 	return func() tea.Msg {
-		return openTabMsg{Kind: tabAccounts, Label: "Accounts", Screen: NewAccountsScreen(ctx)}
+		return openTabMsg{Kind: tabAccounts, Label: "Accounts", Screen: NewAccountsScreen(ctx), Parent: tabSettings}
 	}
 }
 
@@ -174,6 +175,8 @@ func (s *AccountsScreen) buttons() []string {
 	}
 	if retry {
 		labels = append(labels, "Retry")
+	} else if s.account == nil {
+		labels = append(labels, "Refresh")
 	}
 	return labels
 }
@@ -188,8 +191,15 @@ func (s *AccountsScreen) listLen() int {
 	return 0
 }
 
+func (s *AccountsScreen) effectiveZone() int {
+	if s.listLen() == 0 {
+		return sshZoneButtons
+	}
+	return s.focusZone
+}
+
 func (s *AccountsScreen) back() tea.Cmd {
-	s.scroll, s.btnIdx, s.focusZone = 0, 0, sshZoneButtons
+	s.scroll, s.btnIdx, s.focusZone = 0, 0, sshZoneKeys
 	s.information = false
 	if s.account == nil {
 		return emitFocusParent
@@ -223,7 +233,7 @@ func (s *AccountsScreen) HandleKey(k string, _ tea.KeyPressMsg) (Screen, tea.Cmd
 		switch k {
 		case "enter":
 			s.resultReady, s.review, s.detail = false, nil, nil
-			s.focusZone, s.btnIdx, s.scroll = sshZoneButtons, 0, 0
+			s.focusZone, s.btnIdx, s.scroll = sshZoneKeys, 0, 0
 			return s, s.refresh()
 		}
 		return s, nil
@@ -259,6 +269,11 @@ func (s *AccountsScreen) HandleKey(k string, _ tea.KeyPressMsg) (Screen, tea.Cmd
 		}
 		return s, nil
 	}
+	s.focusZone = s.effectiveZone()
+	cursor := &s.cursor
+	if s.account != nil {
+		cursor = &s.keyCursor
+	}
 	switch k {
 	case "left":
 		if s.focusZone == sshZoneButtons && s.btnIdx > 0 {
@@ -277,34 +292,50 @@ func (s *AccountsScreen) HandleKey(k string, _ tea.KeyPressMsg) (Screen, tea.Cmd
 		}
 		s.scroll = 0
 		if s.focusZone == sshZoneButtons {
-			return s, emitFocusTabBar
-		}
-		cursor := &s.cursor
-		if s.account != nil {
-			cursor = &s.keyCursor
+			if s.listLen() > 0 {
+				s.focusZone = sshZoneKeys
+				if k == "up" {
+					*cursor = s.listLen() - 1
+				}
+				return s, nil
+			}
+			if s.ctx.HasTabs {
+				return s, emitFocusTabBar
+			}
+			return s, nil
 		}
 		if k == "shift+tab" || *cursor == 0 {
+			if s.ctx.HasTabs {
+				return s, emitFocusTabBar
+			}
+			return s, nil
+		}
+		*cursor--
+	case "down":
+		if s.focusZone == sshZoneKeys {
+			if *cursor < s.listLen()-1 {
+				s.scroll = 0
+				*cursor++
+				return s, nil
+			}
+			if s.information && (s.maxScroll == 0 || s.scroll < s.maxScroll) {
+				s.scroll++
+				return s, nil
+			}
 			s.focusZone, s.btnIdx = sshZoneButtons, 0
-		} else {
-			*cursor--
+			return s, nil
 		}
-	case "down", "tab":
-		if k == "down" && s.information && (s.listLen() == 0 || (s.focusZone == sshZoneKeys && s.keyCursor == s.listLen()-1)) {
+		if s.information && (s.maxScroll == 0 || s.scroll < s.maxScroll) {
 			s.scroll++
-			return s, nil
 		}
+	case "tab":
 		s.scroll = 0
-		if s.listLen() == 0 {
+		if s.focusZone == sshZoneKeys {
+			s.focusZone, s.btnIdx = sshZoneButtons, 0
 			return s, nil
 		}
-		if s.focusZone == sshZoneButtons {
-			s.focusZone = sshZoneKeys
-			return s, nil
-		}
-		if s.account == nil {
-			s.cursor = min(s.listLen()-1, s.cursor+1)
-		} else {
-			s.keyCursor = min(s.listLen()-1, s.keyCursor+1)
+		if s.btnIdx+1 < len(s.buttons()) {
+			s.btnIdx++
 		}
 	case "backspace":
 		return s, s.back()
@@ -335,7 +366,7 @@ func (s *AccountsScreen) HandleKey(k string, _ tea.KeyPressMsg) (Screen, tea.Cmd
 						return openTabMsg{Kind: tabSSHKeys, Label: "vpn", Screen: screen, Parent: tabAccounts}
 					}
 				}
-				s.account, s.scroll, s.focusZone, s.btnIdx = &a, 0, sshZoneButtons, 0
+				s.account, s.scroll, s.focusZone, s.btnIdx, s.keyCursor = &a, 0, sshZoneKeys, 0, 0
 				return s, s.refresh()
 			}
 		} else if s.detail != nil && s.detail.Source.Problem == "" && s.detail.OwnerKeysProblem == "" &&
@@ -349,24 +380,95 @@ func (s *AccountsScreen) HandleKey(k string, _ tea.KeyPressMsg) (Screen, tea.Cmd
 	return s, nil
 }
 
-// Keep navigation visible while account and key rows follow the cursor.
-func (s *AccountsScreen) renderBody(header, body *paneBuilder, w, h, cursor int) string {
-	head := header.render()
-	vpH := max(1, h-strings.Count(head, "\n")-1)
-	return head + "\n" + renderAccountViewport(body.render(), w, vpH, cursor, &s.scroll)
+func (s *AccountsScreen) HandleWheel(delta int) (Screen, tea.Cmd) {
+	s.scroll = max(0, s.scroll+delta)
+	return s, nil
+}
 
+func (s *AccountsScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	if s.working {
+		return s, nil
+	}
+	if s.resultReady {
+		if hit.Kind == hitButton {
+			return s.HandleKey("enter", tea.KeyPressMsg{})
+		}
+		return s, nil
+	}
+	if s.review != nil {
+		if hit.Kind == hitButton {
+			s.confirmIdx = hit.Idx
+			return s.HandleKey("enter", tea.KeyPressMsg{})
+		}
+		return s, nil
+	}
+	switch hit.Kind {
+	case hitButton:
+		buttons := s.buttons()
+		if hit.Idx >= 0 && hit.Idx < len(buttons) {
+			s.focusZone = sshZoneButtons
+			s.btnIdx = hit.Idx
+			return s.HandleKey("enter", tea.KeyPressMsg{})
+		}
+	case hitListRow:
+		if hit.Idx >= 0 && hit.Idx < s.listLen() {
+			s.focusZone = sshZoneKeys
+			if s.account == nil {
+				s.cursor = hit.Idx
+			} else {
+				s.keyCursor = hit.Idx
+			}
+			return s.HandleKey("enter", tea.KeyPressMsg{})
+		}
+	}
+	return s, nil
+}
+
+// Keep header and bottom action buttons visible while account and key rows follow the cursor.
+func (s *AccountsScreen) renderBody(
+	header, body *paneBuilder, w, h, cursor int, rowHits []deferredHit,
+	buttons []string, btnFocused bool,
+) string {
+	head := header.render()
+	headH := strings.Count(head, "\n") + 1
+	btnSample := renderButtons(buttons, s.btnIdx, btnFocused, w)
+	btnH := lipgloss.Height(btnSample)
+	spacer := 1
+	if h-headH-btnH-spacer < 1 {
+		spacer = 0
+	}
+	vpH := max(1, h-headH-btnH-spacer)
+	rendered, yOff, maxScroll := renderAccountViewportOffset(body.render(), w, vpH, cursor, &s.scroll)
+	s.maxScroll = maxScroll
+	for _, dh := range rowHits {
+		visY := dh.y - yOff
+		if visY >= 0 && visY < vpH {
+			s.ctx.addContentHit(dh.z, dh.kind, dh.idx, dh.arg, dh.x, headH+visY, dh.w, dh.h)
+		}
+	}
+	btnRowY := headH + vpH + spacer
+	btnLine := renderButtonsWithHits(s.ctx, btnRowY, hitButton, "", buttons, s.btnIdx, btnFocused, w)
+	return head + "\n" + rendered + strings.Repeat("\n", spacer+1) + btnLine
 }
 
 // Row navigation follows the selected row. Extra arrow presses scroll through
 // expanded information below it. Both account views use the shared viewport.
-func renderAccountViewport(text string, w, h, cursor int, scroll *int) string {
+func renderAccountViewportOffset(text string, w, h, cursor int, scroll *int) (string, int, int) {
 	lines := strings.Count(text, "\n") + 1
 	base := max(0, cursor-h+1)
-	*scroll = min(*scroll, max(0, lines-h-base))
+	maxScroll := max(0, lines-h-base)
+	*scroll = min(*scroll, maxScroll)
+	effectiveCursor := cursor
 	if *scroll > 0 {
-		cursor = base + *scroll + h - 1
+		effectiveCursor = base + *scroll + h - 1
 	}
-	return renderViewport(text, w, h, cursor, lines, true)
+	offset := 0
+	if lines > h {
+		if effectiveCursor >= h {
+			offset = min(effectiveCursor-h+1, lines-h)
+		}
+	}
+	return renderViewport(text, w, h, effectiveCursor, lines, true), offset, maxScroll
 }
 
 func accountText(p *paneBuilder, style lipgloss.Style, text string) {
@@ -381,14 +483,19 @@ func (s *AccountsScreen) View(w, h int) string {
 	if s.review != nil || s.resultReady {
 		return s.viewImport(w, h)
 	}
-	header, body := newPane(w), newPane(w)
-	s.btnIdx = min(s.btnIdx, len(s.buttons())-1)
+	header, body := newPaneCtx(s.ctx, w), newPane(w)
+	buttons := s.buttons()
+	s.btnIdx = min(s.btnIdx, len(buttons)-1)
+	zone := s.effectiveZone()
 	title := "Accounts"
+	subtitle := "Import SSH keys from other local accounts into vpn"
 	if s.account != nil {
 		title = theme.PlainText(s.account.Name)
+		subtitle = "Review local account SSH keys for import into vpn"
 	}
-	header.title(theme.Header, title).buttons(s.buttons(), s.btnIdx, s.ctx.ContentFocused && s.focusZone == sshZoneButtons)
+	header.screenHeader(title, subtitle)
 	cursor := 0
+	var rowHits []deferredHit
 	switch {
 	case s.err != nil:
 		body.warn("Observation unavailable")
@@ -402,19 +509,22 @@ func (s *AccountsScreen) View(w, h int) string {
 		visible := s.visibleAccounts()
 		if s.loaded && len(visible) == 0 {
 			body.dim("No local accounts to show.")
-		}
-		widths := []int{min(18, max(8, (w-3)/3)), 0}
-		widths[1] = max(1, w-3-widths[0])
-		accountTableRow(body, []string{"Account", "System access"}, widths, theme.TableHeader, " ")
-		for i, a := range visible {
-			selected := s.focusZone == sshZoneKeys && s.cursor == i
-			style, marker := theme.Value, " "
-			if selected && s.ctx.ContentFocused {
-				style, marker = theme.NavActive, "▸"
+		} else if len(visible) > 0 {
+			rows := make([][]string, len(visible))
+			for i, a := range visible {
+				rows[i] = []string{a.Name, accountAccessLabel(s.access[a.Name])}
 			}
-			accountTableRow(body, []string{a.Name, accountAccessLabel(s.access[a.Name])}, widths, style, marker)
-			if selected {
-				cursor = len(body.lines) - 1
+			tableFocused := s.ctx.ContentFocused && zone == sshZoneKeys
+			baseY := len(body.lines)
+			tLines, ranges := renderStyledTable([]string{"Account", "System access"}, rows, w, s.cursor, tableFocused)
+			body.lines = append(body.lines, tLines...)
+			for i, r := range ranges {
+				for ry := r[0]; ry < r[1]; ry++ {
+					rowHits = append(rowHits, deferredHit{z: 1, kind: hitListRow, idx: i, x: 1, y: baseY + ry, w: max(1, w-2), h: 1})
+				}
+				if zone == sshZoneKeys && s.cursor == i {
+					cursor = baseY + r[1] - 1
+				}
 			}
 		}
 
@@ -451,50 +561,60 @@ func (s *AccountsScreen) View(w, h int) string {
 		if d.Source.Excluded > 0 {
 			body.blank().valueWrap(fmt.Sprintf("%d restricted or unsupported key entries cannot be imported.", d.Source.Excluded))
 		}
-		body.blank()
-		widths := accountKeyWidths(w)
-		accountTableRow(body, []string{"Name", "Type", "Status"}, widths, theme.TableHeader, " ")
-		for i, k := range d.Source.Keys {
-			selected := s.focusZone == sshZoneKeys && s.keyCursor == i
-			style, marker := theme.Value, " "
-			if selected && s.ctx.ContentFocused {
-				style, marker = theme.NavActive, "▸"
+		if len(d.Source.Keys) > 0 {
+			body.blank()
+			rows := make([][]string, len(d.Source.Keys))
+			for i, k := range d.Source.Keys {
+				label := k.Comment
+				if label == "" {
+					label = "SSH key"
+				}
+				status := "Available to import"
+				if d.Authorized[k.Fingerprint] {
+					status = "Configured for vpn"
+				}
+				if d.Source.Problem != "" || d.OwnerKeysProblem != "" {
+					status = "Unavailable"
+				}
+				rows[i] = []string{label, k.Type, status}
 			}
-			label := k.Comment
-			if label == "" {
-				label = "SSH key"
-			}
-			status := "Available to import"
-			if d.Authorized[k.Fingerprint] {
-				status = "Configured for vpn"
-			}
-			if d.Source.Problem != "" || d.OwnerKeysProblem != "" {
-				status = "Unavailable"
-			}
-			accountTableRow(body, []string{ansi.Truncate(theme.PlainText(label), widths[0], "…"), k.Type, status}, widths, style, marker)
-			if selected {
-				cursor = len(body.lines) - 1
+			tableFocused := s.ctx.ContentFocused && zone == sshZoneKeys
+			baseY := len(body.lines)
+			tLines, ranges := renderStyledTable([]string{"Name", "Type", "Status"}, rows, w, s.keyCursor, tableFocused)
+			body.lines = append(body.lines, tLines...)
+			for i, r := range ranges {
+				for ry := r[0]; ry < r[1]; ry++ {
+					rowHits = append(rowHits, deferredHit{z: 1, kind: hitListRow, idx: i, x: 1, y: baseY + ry, w: max(1, w-2), h: 1})
+				}
+				if zone == sshZoneKeys && s.keyCursor == i {
+					cursor = baseY + r[1] - 1
+				}
 			}
 		}
 		if s.information {
 			renderAccountInformation(body, d)
 		}
-
 	}
-	return s.renderBody(header, body, w, h, cursor)
+	return s.renderBody(header, body, w, h, cursor, rowHits, buttons, s.ctx.ContentFocused && zone == sshZoneButtons)
 }
 
 func renderAccountInformation(p *paneBuilder, d *app.AccountDetails) {
-	p.blank().labelLine("Account information")
-	p.field("UID: ", fmt.Sprint(d.Account.UID)).field("GID: ", fmt.Sprint(d.Account.GID))
-	accountText(p, theme.Value, "Home: "+d.Account.Home)
-	accountText(p, theme.Value, "Shell: "+d.Account.Shell)
+	innerW := max(p.w-4, 20)
+	var rows []string
+	rows = append(rows, kvGrid([][2]string{
+		{"UID", fmt.Sprint(d.Account.UID)},
+		{"GID", fmt.Sprint(d.Account.GID)},
+	}, innerW)...)
+	rows = append(rows, wrapCardLines(theme.Value, "Home: "+d.Account.Home, innerW)...)
+	rows = append(rows, wrapCardLines(theme.Value, "Shell: "+d.Account.Shell, innerW)...)
 	if d.GroupsProblem != "" {
-		accountText(p, theme.Warning, d.GroupsProblem)
+		rows = append(rows, wrapCardLines(theme.Warning, d.GroupsProblem, innerW)...)
 	} else {
-		accountText(p, theme.Value, "Unix groups: "+strings.Join(d.Groups, ", "))
+		rows = append(rows, wrapCardLines(theme.Value, "Unix groups: "+strings.Join(d.Groups, ", "), innerW)...)
 	}
-	accountText(p, theme.Value, "Key file: "+d.Source.Path)
+	rows = append(rows, wrapCardLines(theme.Value, "Key file: "+d.Source.Path, innerW)...)
+	p.blank()
+	p.infoCard("Account Information", "", rows, theme.CardBorder)
 }
 
 func accountAccessLabel(access accountaccess.SystemAccess) string {
@@ -509,31 +629,6 @@ func accountAccessLabel(access accountaccess.SystemAccess) string {
 		return "Needs review"
 	default:
 		return "Unavailable"
-	}
-}
-
-func accountKeyWidths(w int) []int {
-	usable := max(3, w-4)
-	return []int{max(1, usable*2/5), max(1, usable/4), max(1, usable-usable*2/5-usable/4)}
-}
-
-// Wrap cells so access status remains readable. The same table
-// renderer serves imported sources and the owner's existing key management.
-func accountTableRow(p *paneBuilder, cells []string, widths []int, style lipgloss.Style, marker string) {
-	blocks := make([]string, len(cells))
-	for i, cell := range cells {
-		blocks[i] = style.Width(widths[i]).Render(theme.PlainText(cell))
-		if i < len(cells)-1 {
-			blocks[i] = lipgloss.NewStyle().PaddingRight(1).Render(blocks[i])
-		}
-	}
-	row := lipgloss.JoinHorizontal(lipgloss.Top, blocks...)
-	for i, line := range strings.Split(row, "\n") {
-		prefix := "  "
-		if i == 0 {
-			prefix = marker + " "
-		}
-		p.line(prefix + line)
 	}
 }
 
@@ -573,12 +668,14 @@ func (s *AccountsScreen) viewImport(w, h int) string {
 		}
 	}
 	// Keep the action reachable on short terminals while the explanation scrolls.
-	buttons := renderButtons(labels, active, focused, w)
-	vpH := max(1, h-strings.Count(buttons, "\n")-2)
+	btnSample := renderButtons(labels, active, focused, w)
+	vpH := max(1, h-strings.Count(btnSample, "\n")-2)
 	text := p.render()
 	lines := strings.Count(text, "\n") + 1
 	s.scroll = min(s.scroll, max(0, lines-vpH))
 	content := renderViewport(text, w, vpH, min(lines-1, s.scroll+vpH-1), lines, true)
+	btnRowY := vpH + 1
+	buttons := renderButtonsWithHits(s.ctx, btnRowY, hitButton, "", labels, active, focused, w)
 	return content + "\n\n" + buttons
 }
 
@@ -593,8 +690,12 @@ func (s *AccountsScreen) HelpBindings() []key.Binding {
 	if s.account != nil {
 		list = "keys"
 	}
-	if s.focusZone == sshZoneButtons {
-		return manageButtonBindings(list, s.btnIdx, s.ctx.HasTabs)
+	if s.effectiveZone() == sshZoneButtons {
+		return []key.Binding{
+			bind(theme.KeyLeft+theme.KeyRight, "buttons", "left", "right"),
+			bind(theme.KeyUp, list, "up"),
+			kEnter, kBack, kQuit,
+		}
 	}
-	return []key.Binding{bind(theme.KeyUp+theme.KeyDown, list, "up", "down"), bind(theme.KeyEnter, "open", "enter"), bind(theme.KeyShiftTab, "buttons", "shift+tab"), kBack, kSidebar, kQuit}
+	return []key.Binding{bind(theme.KeyUp+theme.KeyDown, list, "up", "down"), bind(theme.KeyEnter, "open", "enter"), kTabButtons, kBack, kSidebar, kQuit}
 }

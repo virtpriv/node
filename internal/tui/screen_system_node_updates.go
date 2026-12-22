@@ -382,28 +382,56 @@ func (s *NodeUpdateScreen) HandleKey(k string, _ tea.KeyPressMsg) (Screen, tea.C
 			return s, s.showLog()
 		}
 	case "enter":
-		switch buttons[s.button] {
-		case "Close":
-			return s, emitCloseTab
-		case "Relaunch":
-			return s, emitRelaunch
-		case "Cancel":
-			s.review = nil
-			s.err = nil
-			s.selectStable()
-			s.button = 0
-			return s, s.request("status")
-		case "Review":
-			return s, s.request("prepare")
-		case "Install":
-			return s, s.request("start")
-		case "Retry", "Continue":
-			return s, s.request("resume")
-		case "Cancel update":
-			return s, s.request("cancel")
+		return s.activateButton(buttons[s.button])
+	}
+	return s, nil
+}
+
+func (s *NodeUpdateScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	if hit.Kind == hitButton {
+		buttons := s.buttons()
+		if hit.Idx >= 0 && hit.Idx < len(buttons) {
+			s.button = hit.Idx
+			return s.activateButton(buttons[hit.Idx])
 		}
 	}
 	return s, nil
+}
+
+func (s *NodeUpdateScreen) activateButton(name string) (Screen, tea.Cmd) {
+	switch name {
+	case "Close":
+		return s, emitCloseTab
+	case "Relaunch":
+		return s, emitRelaunch
+	case "Cancel":
+		s.review = nil
+		s.err = nil
+		s.selectStable()
+		s.button = 0
+		return s, s.request("status")
+	case "Review":
+		return s, s.request("prepare")
+	case "Install":
+		return s, s.request("start")
+	case "Retry", "Continue":
+		return s, s.request("resume")
+	case "Cancel update":
+		return s, s.request("cancel")
+	}
+	return s, nil
+}
+
+func (s *NodeUpdateScreen) ProgressBar() *tea.ProgressBar {
+	if !s.stepRuns() {
+		return nil
+	}
+	total := len(s.status.Steps)
+	if total <= 0 || s.status.StepNumber <= 0 {
+		return tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
+	}
+	pct := min(100, ((s.status.StepNumber-1)*100)/total)
+	return tea.NewProgressBar(tea.ProgressBarDefault, pct)
 }
 
 // The most rows the saved failure and the two other errors get. The l key
@@ -452,7 +480,7 @@ func (s *NodeUpdateScreen) hasLog() bool {
 // showLog opens the update's journal in the terminal, as the System screen
 // does for services, and refreshes the status on return.
 func (s *NodeUpdateScreen) showLog() tea.Cmd {
-	return showJournal(protocol.WorkerUnit, nodeUpdateTick{owner: s})
+	return showJournal(s.ctx, protocol.WorkerUnit, tabNodeUpdates, nodeUpdateTick{owner: s})
 }
 
 // nodeUpdateAdviceRows is the most rows a failure's advice takes, so advice
@@ -592,9 +620,9 @@ func (s *NodeUpdateScreen) stepRuns() bool {
 }
 
 func (s *NodeUpdateScreen) View(w, h int) string {
-	p := newPane(w)
+	p := newPaneCtx(s.ctx, w)
 	plain := lipgloss.NewStyle()
-	p.title(theme.Header, "Node Updates")
+	p.screenHeader("Node Updates", "")
 	// list is the step list, from and to its rows to keep in view, and after
 	// what the screen shows below it.
 	var list []string
@@ -606,12 +634,16 @@ func (s *NodeUpdateScreen) View(w, h int) string {
 		if release.IsCandidate(m.Version) {
 			p.fitText(theme.Warning, "Release candidate, for testing only.", 0)
 		}
-		p.field("VPN: ", r.Source.VPN+" → "+m.Version)
+		innerW := max(w-4, 20)
+		pairs := [][2]string{
+			{"VPN:", r.Source.VPN + " → " + m.Version},
+		}
 		for _, c := range protocol.Components {
 			if from := r.Source.Get(c); from != "" {
-				p.field(component.Name(c)+": ", from+" → "+m.Artifact(c).Version)
+				pairs = append(pairs, [2]string{component.Name(c) + ":", from + " → " + m.Artifact(c).Version})
 			}
 		}
+		p.infoCard("Version Changes", theme.Dim.Render("v"+m.Version), kvGrid(pairs, innerW), theme.CardBorder)
 		p.blank()
 		// The summary is what the operator approves, so it is never shortened.
 		p.fitText(plain, m.Summary, 0)

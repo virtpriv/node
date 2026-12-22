@@ -94,37 +94,58 @@ func (s *ChangePasswordScreen) HandleMsg(msg tea.Msg) (Screen, tea.Cmd) {
 	}
 	return s, nil
 }
+func (s *ChangePasswordScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	if hit.Kind != hitButton {
+		return s, nil
+	}
+	if s.step == changePwStepResult {
+		return s.HandleKey("enter", tea.KeyPressMsg{})
+	}
+	if s.step == changePwStepInput && (hit.Idx == 0 || hit.Idx == 1) {
+		s.btnIdx = hit.Idx
+		return s.HandleKey("enter", tea.KeyPressMsg{})
+	}
+	return s, nil
+}
+
 func (s *ChangePasswordScreen) View(w, h int) string {
-	p := newPane(w)
+	p := newPaneCtx(s.ctx, w)
+	innerW := max(w-4, 20)
 	if s.step == changePwStepResult {
 		switch {
 		case s.result.changed:
-			p.title(theme.Success, "Password changed successfully")
-			p.dim("Save the new password in your password manager.")
+			p.screenHeader("Password changed successfully", "Your SSH and sudo login password has been updated")
+			p.infoCard(
+				"Success",
+				theme.BadgeSuccess.Render("● Updated"),
+				wrapCardLines(theme.Value, "Save the new password in your password manager.", innerW),
+				theme.CardBorder,
+			)
 		case !s.result.started:
-			p.title(theme.Warning, "Password not changed")
+			p.screenHeader("Password not changed", "")
 		default:
-			p.title(theme.Warning, "Password change not confirmed")
-			p.dim("Keep this session open. If the command was interrupted,")
-			p.dim("check which password works before closing your session.")
+			p.screenHeader("Password change not confirmed", "")
+			p.infoCard(
+				"Verify Before Closing",
+				theme.BadgeWarn.Render("● Warning"),
+				wrapCardLines(theme.Warning, "Keep this session open. If the command was interrupted, check which password works before closing your session.", innerW),
+				theme.CardBorderWarn,
+			)
 		}
 		if s.result.err != nil {
+			p.blank()
 			p.warnWrap(s.result.err.Error())
 		}
 		return p.renderWithBottomButtons([]string{"Done"}, 0, s.ctx.ContentFocused, h)
 	}
-	p.title(theme.Header, "Change Login Password")
-	p.blank()
-	p.dim("Debian will ask for your current account password,")
-	p.dim("then your new password twice. Typing is invisible.")
-	p.blank()
-	p.dim("Choose a strong password and save it in your")
-	p.dim("password manager. Debian's password policy applies.")
-	p.dim("This changes your SSH and sudo password.")
-	p.blank()
-	p.dim("To cancel at a password prompt: Ctrl+U, then Ctrl+D.")
-	p.dim("Ctrl+U clears your input. Ctrl+D ends input.")
-	p.dim("The TUI resumes when the command finishes.")
+	p.screenHeader("Change Login Password", "Update the operator SSH and sudo password via passwd")
+	var rows []string
+	rows = append(rows, wrapCardLines(theme.Value, "Debian will ask for your current account password, then your new password twice. Typing is invisible.", innerW)...)
+	rows = append(rows, "")
+	rows = append(rows, wrapCardLines(theme.Dim, "Choose a strong password and save it in your password manager. Debian's password policy applies. This changes your SSH and sudo password.", innerW)...)
+	rows = append(rows, "")
+	rows = append(rows, wrapCardLines(theme.Dim, "To cancel at a password prompt: press Ctrl+U to clear input, then Ctrl+D. The TUI resumes when the command finishes.", innerW)...)
+	p.infoCard("Before You Continue", "", rows, theme.CardBorder)
 	return p.renderWithBottomButtons([]string{"Cancel", "Continue"}, s.btnIdx, s.ctx.ContentFocused, h)
 }
 func (s *ChangePasswordScreen) HelpBindings() []key.Binding {

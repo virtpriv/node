@@ -8,6 +8,7 @@ import (
 	"github.com/virtpriv/node/internal/api"
 	"github.com/virtpriv/node/internal/app"
 	"github.com/virtpriv/node/internal/config"
+	"github.com/virtpriv/node/internal/monero"
 )
 
 // ── Screen interface ────────────────────────────────────
@@ -69,6 +70,23 @@ type ScreenContext struct {
 	// a link or a file, so it is not read.
 	FolderReleases  []string
 	FolderNotFolder bool
+
+	// Optional test/preview overrides for read-only system helpers.
+	ReadJournal      func(unit string) (string, error)
+	ReadMoneroWallet func() monero.ConnectionInfo
+
+	// Per-render hit-testing state populated by Model.View() and cleared
+	// immediately after rendering. Nil when screens are rendered standalone.
+	Hits           *hitMap
+	ContentOriginX int
+	ContentOriginY int
+}
+
+func (c *ScreenContext) addContentHit(z int, kind hitKind, idx int, arg string, localX, localY, w, h int) {
+	if c == nil || c.Hits == nil || w <= 0 || h <= 0 {
+		return
+	}
+	c.Hits.Add(z, kind, idx, arg, c.ContentOriginX+localX, c.ContentOriginY+localY, w, h)
 }
 
 // jobRunner starts and watches vpnd's jobs. Closing it stops watching, never

@@ -34,8 +34,9 @@ type moneroInstallUpdateMsg struct {
 	update app.JobUpdate
 }
 
-// MoneroInstallScreen guides installation of the optional Monero node add-on
-// and watches its vpnd job through the shared steplist renderer.
+// MoneroInstallScreen guides installation of the optional Monero node directly
+// inside the Monero section home and watches its vpnd job through the shared
+// steplist renderer.
 type MoneroInstallScreen struct {
 	ctx     *ScreenContext
 	step    moneroInstallStep
@@ -52,7 +53,7 @@ func NewMoneroInstallScreen(ctx *ScreenContext) *MoneroInstallScreen {
 	return &MoneroInstallScreen{
 		ctx:    ctx,
 		step:   moneroInstallConfirm,
-		btnIdx: 1, // default focus on Proceed
+		btnIdx: 0, // default focus on Install Monero
 		spin:   steplist.NewSpinner(),
 	}
 }
@@ -62,8 +63,38 @@ func (s *MoneroInstallScreen) stepRuns() bool {
 	return s.step == moneroInstallProgress && !s.done
 }
 
+func (s *MoneroInstallScreen) ProgressBar() *tea.ProgressBar {
+	if !s.stepRuns() {
+		return nil
+	}
+	if len(s.job.Steps) > 0 && s.job.StepNumber > 0 {
+		pct := min(100, ((s.job.StepNumber-1)*100)/len(s.job.Steps))
+		return tea.NewProgressBar(tea.ProgressBarDefault, pct)
+	}
+	return tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
+}
+
+func (s *MoneroInstallScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	if hit.Kind != hitButton {
+		return s, nil
+	}
+	if s.step == moneroInstallConfirm {
+		if hit.Idx == 0 {
+			s.btnIdx = 0
+			return s.startInstall()
+		}
+		return s, nil
+	}
+	buttons := s.progressButtons()
+	if s.done && hit.Idx >= 0 && hit.Idx < len(buttons) {
+		s.btnIdx = hit.Idx
+		return s.handleProgressKey("enter")
+	}
+	return s, nil
+}
+
 // Init checks for an already-running Monero install job (started from another
-// TUI or before this tab was closed) and attaches to it.
+// TUI or earlier session) and attaches to it.
 func (s *MoneroInstallScreen) Init() tea.Cmd {
 	runner := s.ctx.jobs()
 	return func() tea.Msg {
@@ -89,28 +120,14 @@ func (s *MoneroInstallScreen) HandleKey(keyStr string, _ tea.KeyPressMsg) (Scree
 	switch keyStr {
 	case "ctrl+c":
 		return s, tea.Quit
-	case "left":
-		if s.btnIdx > 0 {
-			s.btnIdx--
-			return s, nil
-		}
+	case "left", "backspace":
 		return s, emitFocusSidebar
-	case "right", "tab":
-		if s.btnIdx < 1 {
-			s.btnIdx++
-		}
-		return s, nil
-	case "up":
+	case "up", "shift+tab":
 		if s.ctx.HasTabs {
 			return s, emitFocusTabBar
 		}
 		return s, nil
-	case "backspace":
-		return s, emitFocusParent
 	case "enter":
-		if s.btnIdx == 0 {
-			return s, emitCloseTab
-		}
 		return s.startInstall()
 	}
 	return s, nil
@@ -135,16 +152,16 @@ func (s *MoneroInstallScreen) handleProgressKey(keyStr string) (Screen, tea.Cmd)
 			s.btnIdx++
 		}
 		return s, nil
-	case "up":
+	case "up", "shift+tab":
 		if s.ctx.HasTabs {
 			return s, emitFocusTabBar
 		}
 		return s, nil
 	case "backspace":
-		return s, emitFocusParent
+		return s, emitFocusSidebar
 	case "l":
 		if s.done && s.outcome != app.JobCompleted && s.job.ID != "" {
-			return s, showJournal(api.JobUnit(s.job.ID), nil)
+			return s, showJournal(s.ctx, api.JobUnit(s.job.ID), tabMain, nil)
 		}
 		return s, nil
 	case "enter":
@@ -152,17 +169,21 @@ func (s *MoneroInstallScreen) handleProgressKey(keyStr string) (Screen, tea.Cmd)
 			return s, nil
 		}
 		switch buttons[s.btnIdx] {
-		case "Close":
-			return s, emitCloseTab
 		case "Open Monero":
-			screen := NewMoneroDetailScreen(s.ctx)
-			return s, tea.Batch(emitCloseTab, func() tea.Msg {
-				return openTabMsg{
-					Kind:   tabMonero,
-					Label:  "Monero",
-					Screen: screen,
-				}
-			})
+			s.step = moneroInstallConfirm
+			s.done = false
+			s.btnIdx = 0
+			return s, requestStatusCmd
+		case "Try Again":
+			s.step = moneroInstallConfirm
+			s.done = false
+			s.errText = ""
+			s.btnIdx = 0
+			return s, nil
+		case "View Logs":
+			if s.job.ID != "" {
+				return s, showJournal(s.ctx, api.JobUnit(s.job.ID), tabMain, nil)
+			}
 		}
 	}
 	return s, nil
@@ -210,7 +231,7 @@ func (s *MoneroInstallScreen) HandleMsg(msg tea.Msg) (Screen, tea.Cmd) {
 			if s.ctx.Cfg != nil {
 				s.ctx.Cfg.MoneroEnabled = true
 			}
-			s.btnIdx = 1 // focus Open Monero
+			s.btnIdx = 0 // focus Open Monero
 			return s, tea.Batch(
 				requestStatusCmd,
 				clearReleasesFolderCmd(s.ctx.NodeUpdates, s.ctx.Version, true),
@@ -227,36 +248,54 @@ func (s *MoneroInstallScreen) progressButtons() []string {
 		return nil
 	}
 	if s.outcome == app.JobCompleted {
-		return []string{"Close", "Open Monero"}
+		return []string{"Open Monero"}
 	}
-	return []string{"Close"}
+	if s.job.ID != "" {
+		return []string{"Try Again", "View Logs"}
+	}
+	return []string{"Try Again"}
 }
 
 func (s *MoneroInstallScreen) View(w, h int) string {
 	if s.step == moneroInstallProgress {
 		return s.viewProgress(w, h)
 	}
-	p := newPane(w)
-	p.title(theme.Header, "Install Monero")
-	p.line(" " + theme.Value.Render("This will:"))
+	p := newPaneCtx(s.ctx, w)
+	p.screenHeader("Monero", "Optional pruned mainnet node routed exclusively over Tor")
+
+	innerW := max(w-4, 20)
+	specs := [][2]string{
+		{"Release", "Monero v" + component.MoneroVersion + " (monerod)"},
+		{"Storage", "Pruned mainnet (~150 GiB free)"},
+		{"Network", "Tor-only (no open firewall ports)"},
+		{"Wallet RPC", "Tor v3 hidden service (port 18089)"},
+	}
+	p.infoCard("Node Configuration", theme.Dim.Render("Not installed"), kvGrid(specs, innerW), theme.CardBorder)
 	p.blank()
-	p.line(" " + theme.Value.Render("  * Install verified Monero v"+component.MoneroVersion+" (monerod)"))
-	p.line(" " + theme.Value.Render("  * Configure a pruned mainnet node (needs 150 GiB free)"))
-	p.line(" " + theme.Value.Render("  * Route all Monero traffic through Tor (no open firewall ports)"))
-	p.line(" " + theme.Value.Render("  * Create a Tor hidden service for remote wallet RPC (port 18089)"))
-	p.line(" " + theme.Value.Render("  * Start monerod and register it under System -> Services"))
+
+	steps := []string{
+		" " + theme.Value.Render("• Install verified monerod binary and systemd unit"),
+		" " + theme.Value.Render("• Configure Tor hidden service and digest-auth RPC credentials"),
+		" " + theme.Value.Render("• Start monerod and register it under System → Services"),
+	}
+	p.infoCard("What Install Does", "", steps, theme.CardBorder)
 	p.blank()
+
 	p.dimWrap("Downloads over Tor, or uses " + component.ArchiveName(component.Monero, component.MoneroVersion) +
 		" from " + paths.ReleasesFolder + " if present and matching the pinned hash.")
 
 	return p.renderWithBottomButtons(
-		[]string{"Cancel", "Proceed"},
-		s.btnIdx, s.ctx.ContentFocused, h)
+		[]string{"Install Monero"},
+		0, s.ctx.ContentFocused, h)
 }
 
 func (s *MoneroInstallScreen) viewProgress(w, h int) string {
-	p := newPane(w)
-	p.title(theme.Header, "Installing Monero")
+	p := newPaneCtx(s.ctx, w)
+	subtitle := "You may switch sections while installation continues in the background."
+	if s.done {
+		subtitle = "Installation finished."
+	}
+	p.screenHeader("Installing Monero", subtitle)
 
 	if len(s.job.Steps) > 0 {
 		at := func(times []time.Time, i int) time.Time {
@@ -286,14 +325,13 @@ func (s *MoneroInstallScreen) viewProgress(w, h int) string {
 			list[i] = st
 		}
 		rows, from, to := steplist.Rows(list, max(w-1, 16), s.spin.View(), time.Now(), 3)
-		p.lines = append(p.lines, steplist.Window(rows, from, to, max(h-10, 6), s.done && s.outcome == app.JobCompleted)...)
+		p.lines = append(p.lines, steplist.Window(rows, from, to, max(h-12, 6), s.done && s.outcome == app.JobCompleted)...)
 	} else if !s.done {
 		p.line(" " + s.spin.View() + " " + theme.Value.Render("Starting Monero installation..."))
 	}
 
 	p.blank()
 	if !s.done {
-		p.dimWrap("You may leave this tab while installation continues in the background.")
 		return p.render()
 	}
 
@@ -310,7 +348,7 @@ func (s *MoneroInstallScreen) viewProgress(w, h int) string {
 		p.warnWrapWords(withReason("Monero installation failed", s.errText))
 		if s.job.ID != "" {
 			p.blank()
-			p.dim("Press l to view the job log.")
+			p.dim("Press l or select View Logs to inspect the job journal.")
 		}
 	}
 
@@ -321,14 +359,18 @@ func (s *MoneroInstallScreen) viewProgress(w, h int) string {
 
 func (s *MoneroInstallScreen) HelpBindings() []key.Binding {
 	if s.step == moneroInstallConfirm {
-		return actionButtonBindings(s.btnIdx, s.ctx.HasTabs)
+		binds := []key.Binding{kSidebar, kEnter}
+		if s.ctx.HasTabs {
+			binds = append(binds, kUpTabBar)
+		}
+		return append(binds, kQuit)
 	}
 	if !s.done {
 		binds := []key.Binding{kSidebar}
 		if s.ctx.HasTabs {
 			binds = append(binds, kUpTabBar)
 		}
-		return append(binds, kBack, kQuit)
+		return append(binds, kQuit)
 	}
 	binds := actionButtonBindings(s.btnIdx, s.ctx.HasTabs)
 	if s.outcome != app.JobCompleted && s.job.ID != "" && !strings.EqualFold(s.job.ID, "") {

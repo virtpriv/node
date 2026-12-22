@@ -77,6 +77,21 @@ func (m *Model) activateTab() tea.Cmd {
 	return cmd
 }
 
+// activateSectionHome delivers a tabActivatedMsg to the active section's home
+// screen so section homes (such as Monero) can refresh or attach to a running
+// background job when entered.
+func (m *Model) activateSectionHome() tea.Cmd {
+	sec := m.nav.ActiveSection()
+	if sec < 0 || sec >= numSections || m.sectionScreens[sec] == nil {
+		return nil
+	}
+	m.screenCtx.HasTabs = m.hasDetailTabs()
+	m.screenCtx.ContentFocused = m.contentFocused
+	newScreen, cmd := m.sectionScreens[sec].HandleMsg(tabActivatedMsg{})
+	m.sectionScreens[sec] = newScreen
+	return cmd
+}
+
 // stepSpinner is a screen with a step list. Its spinner runs only while a
 // step runs and the screen shows, so a hidden screen causes no redraws.
 type stepSpinner interface {
@@ -86,33 +101,37 @@ type stepSpinner interface {
 
 // shownStepSpinner is the step list screen on screen, if any.
 func (m Model) shownStepSpinner() stepSpinner {
-	if len(m.tabs) == 0 {
-		return nil
-	}
-	tabs := m.effectiveTabs()
-	if m.activeTab <= 0 || m.activeTab >= len(tabs) {
-		return nil
-	}
-	owner, _ := tabs[m.activeTab].Screen.(stepSpinner)
+	owner, _ := m.activeScreen().(stepSpinner)
 	return owner
 }
 
 // Update hands a step list's spinner tick to its screen while the screen
 // shows. A tick for a hidden screen stops its spinner. After every other
 // message the screen on screen gets its spinner started or stopped, which
-// covers every way a tab comes back into view.
+// covers every way a tab or section comes back into view.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if tick, ok := msg.(spinner.TickMsg); ok {
-		for _, tab := range m.tabs {
-			owner, ok := tab.Screen.(stepSpinner)
+		shown := m.shownStepSpinner()
+		handleTick := func(s Screen) (tea.Cmd, bool) {
+			owner, ok := s.(stepSpinner)
 			if !ok || !owner.spinner().Owns(tick) {
-				continue
+				return nil, false
 			}
-			if owner == m.shownStepSpinner() && owner.stepRuns() {
-				return m, owner.spinner().Update(tick)
+			if owner == shown && owner.stepRuns() {
+				return owner.spinner().Update(tick), true
 			}
 			owner.spinner().Set(false)
-			return m, nil
+			return nil, true
+		}
+		for _, s := range m.sectionScreens {
+			if cmd, handled := handleTick(s); handled {
+				return m, cmd
+			}
+		}
+		for _, tab := range m.tabs {
+			if cmd, handled := handleTick(tab.Screen); handled {
+				return m, cmd
+			}
 		}
 		return m, nil
 	}
@@ -129,6 +148,27 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case relaunchMsg:
 		m.relaunch = true
 		return m, tea.Quit
+	case toastMsg:
+		m.toastID++
+		m.toastText = msg.Text
+		return m, clearToastCmd(m.toastID)
+	case toastClearMsg:
+		if msg.ID == m.toastID {
+			m.toastText = ""
+		}
+		return m, nil
+	case journalLoadedMsg:
+		for _, tab := range m.tabs {
+			if tab.Screen == msg.owner {
+				_, cmd := msg.owner.HandleMsg(msg)
+				return m, cmd
+			}
+		}
+		return m, nil
+	case uiClickMsg:
+		return m.handleClick(msg)
+	case uiWheelMsg:
+		return m.handleWheel(msg)
 	case nodeUpdateMsg:
 		return m.routeNodeUpdate(msg.owner, msg)
 	case nodeUpdateTick:
@@ -427,6 +467,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) routeMoneroInstall(owner *MoneroInstallScreen, msg tea.Msg) (tea.Model, tea.Cmd) {
+	for _, s := range m.sectionScreens {
+		if mh, ok := s.(*MoneroHomeScreen); ok && mh.install == owner {
+			_, cmd := owner.HandleMsg(msg)
+			return m, cmd
+		}
+		if s == owner {
+			_, cmd := owner.HandleMsg(msg)
+			return m, cmd
+		}
+	}
 	for _, tab := range m.tabs {
 		if tab.Screen == owner {
 			_, cmd := owner.HandleMsg(msg)
@@ -466,6 +516,38 @@ func (m Model) handleKey(
 			return m, nil
 		}
 		return m, tea.Suspend
+	}
+
+	// 0. Floating modal intercepts all keys except ctrl+c
+	if screen := m.activeScreen(); screen != nil {
+		if mp, ok := screen.(modalProvider); ok {
+			if spec := mp.ActiveModal(); spec != nil {
+				switch key {
+				case "ctrl+c":
+					return m, tea.Quit
+				case "left", "right", "tab", "shift+tab":
+					mp.ToggleModalFocus(!spec.FocusConfirm)
+					return m, nil
+				case "y", "Y":
+					newScreen, cmd := mp.HandleModalAction(true)
+					m.replaceActiveScreen(newScreen)
+					return m, cmd
+				case "n", "N", "esc", "backspace":
+					newScreen, cmd := mp.HandleModalAction(false)
+					m.replaceActiveScreen(newScreen)
+					return m, cmd
+				case "enter":
+					newScreen, cmd := mp.HandleModalAction(spec.FocusConfirm)
+					m.replaceActiveScreen(newScreen)
+					return m, cmd
+				default:
+					// Any other key cancels non-destructively (matches prior y/n contract).
+					newScreen, cmd := mp.HandleModalAction(false)
+					m.replaceActiveScreen(newScreen)
+					return m, cmd
+				}
+			}
+		}
 	}
 
 	// 1. Tab bar focused
@@ -545,16 +627,7 @@ func (m Model) handleSidebarKey(
 		// Right arrow is ignored on the toggle.
 		if m.nav.IsOnThemeToggle() {
 			if key == "enter" {
-				mode := theme.Toggle()
-				m.prefs.Theme = mode
-				m.savePreferences()
-				m.nav.UpdateThemeLabel()
-				for _, screen := range m.sectionScreens {
-					restyleScreenFields(screen)
-				}
-				for _, tab := range m.tabs {
-					restyleScreenFields(tab.Screen)
-				}
+				m.toggleTheme()
 			}
 			return m, nil
 		}
@@ -569,7 +642,7 @@ func (m Model) handleSidebarKey(
 		m.activeTab = 0
 		m.tabFocused = false
 		m.tabCursorX = 0
-		return m, nil
+		return m, m.activateSectionHome()
 	}
 	return m, nil
 }
@@ -645,13 +718,137 @@ func (m Model) handleTabBarKey(
 		m.focusContent()
 		return m, m.activateTab()
 
-	case "backspace":
+	case "backspace", "x":
 		if m.activeTab > 0 {
 			return m.closeTab(m.activeTab)
 		}
 		m.focusSidebar()
 		m.activeTab = 0
 		return m, nil
+	}
+	return m, nil
+}
+
+// ── Mouse dispatch ───────────────────────────────────────
+
+func (m *Model) toggleTheme() {
+	mode := theme.Toggle()
+	if m.prefs != nil {
+		m.prefs.Theme = mode
+		m.savePreferences()
+	}
+	m.nav.UpdateThemeLabel()
+	for _, screen := range m.sectionScreens {
+		restyleScreenFields(screen)
+	}
+	for _, tab := range m.tabs {
+		restyleScreenFields(tab.Screen)
+	}
+}
+
+func (m *Model) replaceActiveScreen(newScreen Screen) {
+	if newScreen == nil {
+		return
+	}
+	if m.activeTab > 0 {
+		m.setTabScreen(m.activeTab, newScreen)
+		return
+	}
+	sec := m.nav.ActiveSection()
+	if sec >= 0 && sec < numSections {
+		m.sectionScreens[sec] = newScreen
+	}
+}
+
+func (m Model) handleClick(msg uiClickMsg) (tea.Model, tea.Cmd) {
+	hit := msg.Hit
+
+	// Floating modal captures all mouse clicks while open.
+	if screen := m.activeScreen(); screen != nil {
+		if mp, ok := screen.(modalProvider); ok && mp.ActiveModal() != nil {
+			switch hit.Kind {
+			case hitModalConfirm:
+				newScreen, cmd := mp.HandleModalAction(true)
+				m.replaceActiveScreen(newScreen)
+				return m, cmd
+			case hitModalCancel, hitModalBackdrop:
+				newScreen, cmd := mp.HandleModalAction(false)
+				m.replaceActiveScreen(newScreen)
+				return m, cmd
+			}
+			return m, nil
+		}
+	}
+
+	switch hit.Kind {
+	case hitThemeToggle:
+		m.toggleTheme()
+		return m, nil
+
+	case hitSidebarItem:
+		if hit.Idx >= 0 && hit.Idx < numSections {
+			m.rememberTabPosition()
+			m.nav.ActivateSection(hit.Idx)
+			m.activeTab = 0
+			m.tabCursorX = 0
+			m.focusContent()
+			return m, m.activateSectionHome()
+		}
+		return m, nil
+
+	case hitTabSelect:
+		tabs := m.effectiveTabs()
+		if hit.Idx >= 0 && hit.Idx < len(tabs) {
+			m.activeTab = hit.Idx
+			m.tabCursorX = 0
+			if hit.Idx > 0 {
+				m.rememberTabPosition()
+			}
+			m.focusContent()
+			if hit.Idx > 0 {
+				return m, m.activateTab()
+			}
+		}
+		return m, nil
+
+	case hitTabClose:
+		if hit.Idx > 0 {
+			next, cmd := m.closeTab(hit.Idx)
+			updated := next.(Model)
+			updated.focusContent()
+			return updated, cmd
+		}
+		return m, nil
+
+	case hitContentArea:
+		m.focusContent()
+		return m, nil
+	}
+
+	// Route content widget clicks to the active screen.
+	m.focusContent()
+	screen := m.activeScreen()
+	if ch, ok := screen.(clickHandler); ok {
+		m.screenCtx.HasTabs = m.hasDetailTabs()
+		m.screenCtx.ContentFocused = true
+		newScreen, cmd := ch.HandleClick(hit)
+		m.replaceActiveScreen(newScreen)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) handleWheel(msg uiWheelMsg) (tea.Model, tea.Cmd) {
+	if m.activeModal() != nil {
+		return m, nil
+	}
+	screen := m.activeScreen()
+	if wh, ok := screen.(wheelHandler); ok {
+		m.screenCtx.HasTabs = m.hasDetailTabs()
+		m.screenCtx.ContentFocused = m.contentFocused
+		newScreen, cmd := wh.HandleWheel(msg.Delta)
+		m.replaceActiveScreen(newScreen)
+		return m, cmd
 	}
 	return m, nil
 }

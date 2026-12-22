@@ -13,15 +13,14 @@ import (
 	"github.com/virtpriv/node/internal/update/protocol"
 )
 
-// SettingsScreen opens from the System tab's Settings button. Its one button
-// for now, Test release, asks the node to review a release named by its tag
-// and hands the answer to Node Updates, where it is approved and installed
-// like any other update. Node Updates stays under Updates, its own home.
-// The button keeps the width it has beside a second one, so the row has
-// room for the next setting.
+// SettingsScreen opens from the System tab's Settings button. It offers
+// Accounts (local accounts, SSH keys, and vpn login authentication) and Test
+// release (which asks the node to review a release named by its tag and hands
+// the answer to Node Updates, where it is approved and installed like any
+// other update). Node Updates stays under Updates, its own home.
 type SettingsScreen struct {
 	ctx    *ScreenContext
-	button int
+	button int // 0=Accounts, 1=Test release (or 0=Cancel, 1=Review in form)
 	// release is the Test release form's field, nil while the form is closed.
 	release *textinput.Model
 	// checking is set while the node prepares the review.
@@ -30,7 +29,10 @@ type SettingsScreen struct {
 	attempt  uint64
 }
 
-const settingsTestReleaseButton = "Test release"
+const (
+	settingsAccountsButton    = "Accounts"
+	settingsTestReleaseButton = "Test release"
+)
 
 // settingsReviewMsg carries the node's answer for a test release back to its
 // form. It says whether an update is still on its way, or else carries the
@@ -156,34 +158,58 @@ func (s *SettingsScreen) awaitRunningPrepare() tea.Cmd {
 }
 
 func (s *SettingsScreen) closeForm() {
-	s.release, s.err, s.button = nil, "", 0
+	s.release, s.err, s.button = nil, "", 1
+}
+
+func (s *SettingsScreen) openReleaseForm() tea.Cmd {
+	input := textinput.New()
+	input.Placeholder = "vX.Y.Z-rc.N"
+	input.CharLimit = 64
+	input.SetWidth(40)
+	input.Validate = validatePrintableASCII
+	input.Prompt = "  "
+	applyInputStyles(&input)
+	s.release, s.err, s.button = &input, "", 0
+	return tea.Batch(input.Focus(), s.awaitRunningPrepare())
+}
+
+func (s *SettingsScreen) activateButton(idx int) (Screen, tea.Cmd) {
+	switch idx {
+	case 0:
+		return s, openAccountsCmd(s.ctx)
+	case 1:
+		return s, s.openReleaseForm()
+	}
+	return s, nil
 }
 
 func (s *SettingsScreen) HandleKey(k string, msg tea.KeyPressMsg) (Screen, tea.Cmd) {
 	if s.release != nil {
 		return s.handleFormKey(k, msg)
 	}
+	s.button = min(max(s.button, 0), 1)
 	switch k {
 	case "ctrl+c":
 		return s, tea.Quit
 	case "backspace":
 		return s, emitFocusParent
 	case "left":
+		if s.button > 0 {
+			s.button--
+			return s, nil
+		}
 		return s, emitFocusSidebar
-	case "up":
+	case "right", "tab":
+		if s.button < 1 {
+			s.button++
+		}
+		return s, nil
+	case "up", "shift+tab":
 		if s.ctx.HasTabs {
 			return s, emitFocusTabBar
 		}
 	case "enter":
-		input := textinput.New()
-		input.Placeholder = "vX.Y.Z-rc.N"
-		input.CharLimit = 64
-		input.SetWidth(40)
-		input.Validate = validatePrintableASCII
-		input.Prompt = "  "
-		applyInputStyles(&input)
-		s.release, s.err = &input, ""
-		return s, tea.Batch(input.Focus(), s.awaitRunningPrepare())
+		return s.activateButton(s.button)
 	}
 	return s, nil
 }
@@ -270,10 +296,39 @@ func (s *SettingsScreen) review() tea.Cmd {
 	}
 }
 
+func (s *SettingsScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	if hit.Kind != hitButton {
+		return s, nil
+	}
+	if s.release == nil {
+		if hit.Idx == 0 || hit.Idx == 1 {
+			s.button = hit.Idx
+			return s.activateButton(hit.Idx)
+		}
+		return s, nil
+	}
+	if s.checking {
+		s.checking = false
+		s.attempt++
+		s.closeForm()
+		return s, nil
+	}
+	if hit.Idx == 0 {
+		s.closeForm()
+		return s, nil
+	}
+	if hit.Idx == 1 {
+		s.release.Blur()
+		s.button = 1
+		return s, s.review()
+	}
+	return s, nil
+}
+
 func (s *SettingsScreen) View(w, h int) string {
-	p := newPane(w)
+	p := newPaneCtx(s.ctx, w)
 	if s.release != nil {
-		p.title(theme.Header, "Test Release")
+		p.screenHeader("Test Release", "Review a specific release tag before installing")
 		p.input("Release tag:", s.release.View(), s.release.Focused())
 		switch {
 		case s.checking:
@@ -289,11 +344,27 @@ func (s *SettingsScreen) View(w, h int) string {
 		return p.renderWithBottomButtons([]string{"Cancel", "Review"}, s.button,
 			s.ctx.ContentFocused && !s.release.Focused(), h)
 	}
-	p.title(theme.Header, "Settings")
-	p.line(renderButtons([]string{settingsTestReleaseButton}, s.button, s.ctx.ContentFocused, (w-4)/2+2))
+	p.screenHeader("Settings", "Accounts, SSH access, and release testing")
+	innerW := max(w-4, 20)
+	p.infoCard(
+		"Accounts",
+		"",
+		wrapCardLines(theme.Dim, "Manage local accounts, SSH authorized keys, and login authentication for vpn.", innerW),
+		theme.CardBorder,
+	)
 	p.blank()
-	p.field("Test release: ", "install a release by its tag.")
-	return p.render()
+	p.infoCard(
+		"Test Release",
+		"",
+		wrapCardLines(theme.Dim, "Review and install a specific release candidate or version tag after verifying its manifest.", innerW),
+		theme.CardBorder,
+	)
+	return p.renderWithBottomButtons(
+		[]string{settingsAccountsButton, settingsTestReleaseButton},
+		min(max(s.button, 0), 1),
+		s.ctx.ContentFocused,
+		h,
+	)
 }
 
 func (s *SettingsScreen) HelpBindings() []key.Binding {
@@ -306,9 +377,5 @@ func (s *SettingsScreen) HelpBindings() []key.Binding {
 		}
 		return append(buttonNav(s.button), kEnter, kShiftTabInput, kBack, kQuit)
 	}
-	binds := []key.Binding{kSidebar, kEnter}
-	if s.ctx.HasTabs {
-		binds = append(binds, kUpTabBar)
-	}
-	return append(binds, kBack, kQuit)
+	return actionButtonBindings(s.button, s.ctx.HasTabs)
 }

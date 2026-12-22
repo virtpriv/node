@@ -158,7 +158,6 @@ func TestPutBackStartsOneJobWithWhatTheCardNames(t *testing.T) {
 	fake := &fakeJobs{}
 	m.screenCtx.Jobs = fake
 	press(&m, tea.KeyDown)
-	press(&m, tea.KeyDown)
 	request := press(&m, tea.KeyEnter)
 	if request == nil {
 		t.Fatal("Put back sent nothing")
@@ -234,7 +233,6 @@ func TestCardFocusNeverSlidesOntoPutBack(t *testing.T) {
 	fake := &fakeJobs{}
 	m.screenCtx.Jobs = fake
 	press(&m, tea.KeyDown)
-	press(&m, tea.KeyDown)
 	// The focus is on Check again. The next read offers Put back before it.
 	m.screenCtx.Status = promisesStatus(unknown, own)
 	if msg := press(&m, tea.KeyEnter)(); msg != (refreshPromisesMsg{}) {
@@ -259,7 +257,6 @@ func TestCardFocusNeverSlidesOntoPutBack(t *testing.T) {
 		}
 	}
 	// Moving down to the card is the owner's own choice of its first button.
-	press(&m, tea.KeyDown)
 	press(&m, tea.KeyDown)
 	if cmd := press(&m, tea.KeyEnter); cmd == nil || s.putBackPending == nil {
 		t.Fatal("Put back did not start after the owner moved to it")
@@ -300,9 +297,9 @@ func press(m *Model, code rune) tea.Cmd {
 	return statusUpdate(m, tea.KeyPressMsg{Code: code})
 }
 
-// Down goes the screen's way: the top row, Services, then the card's
-// buttons. Up goes back the same way. A card that goes away under the focus
-// leaves it on the top row.
+// Down goes the screen's way: Services, the card's buttons, then the bottom
+// row. Up goes back the same way. A card that goes away under the focus
+// leaves it on Services.
 func TestSystemKeysReachTheCardsButtons(t *testing.T) {
 	warning := promisesStatus(promiseFact(api.PromiseSSH, api.FactCannotTell, "unknown", "words"))
 	m, s := systemHomeFixture(t, warning)
@@ -311,11 +308,10 @@ func TestSystemKeysReachTheCardsButtons(t *testing.T) {
 		press(&m, k)
 		zones = append(zones, s.focusZone)
 	}
-	if !slices.Equal(zones, []int{sysHomeZoneServices, sysHomeZoneCard, sysHomeZoneServices, sysHomeZoneButtons}) {
+	if !slices.Equal(zones, []int{sysHomeZoneCard, sysHomeZoneButtons, sysHomeZoneCard, sysHomeZoneServices}) {
 		t.Fatalf("zones %v", zones)
 	}
 
-	press(&m, tea.KeyDown)
 	press(&m, tea.KeyDown)
 	if msg := press(&m, tea.KeyEnter)(); msg != (refreshPromisesMsg{}) {
 		t.Fatalf("Check again sent %T", msg)
@@ -327,15 +323,14 @@ func TestSystemKeysReachTheCardsButtons(t *testing.T) {
 	}
 
 	// The next read holds. The card and its buttons are gone, and the focus
-	// is on the top row.
+	// is on Services.
 	m.screenCtx.Status = promisesStatus(promiseFact(api.PromiseSSH, api.FactHolds, ""))
-	if s.zone() != sysHomeZoneButtons {
+	if s.zone() != sysHomeZoneServices {
 		t.Fatalf("the focus stayed on a card that is gone: zone %d", s.zone())
 	}
 	press(&m, tea.KeyDown)
-	press(&m, tea.KeyDown)
-	if s.focusZone != sysHomeZoneServices {
-		t.Fatalf("down without a card left Services for zone %d", s.focusZone)
+	if s.focusZone != sysHomeZoneButtons {
+		t.Fatalf("down without a card did not reach Buttons, got zone %d", s.focusZone)
 	}
 }
 
