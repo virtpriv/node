@@ -62,8 +62,10 @@ const (
 	maxRequestBytes = 1 << 20
 
 	// maxOpen bounds the connections answered at once. More are closed at
-	// once, so stalled clients cannot hold root memory.
-	maxOpen = 64
+	// once, so stalled clients cannot hold root memory. A single-admin node
+	// only serves root and the vpn account, so 16 leaves ample room for
+	// multiple open TUI sessions and job polls without over-allocating.
+	maxOpen = 16
 
 	// listenFdsStart is where systemd-passed file descriptors begin (the
 	// sd_listen_fds(3) protocol).

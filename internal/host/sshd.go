@@ -287,13 +287,17 @@ func validateSSHPolicy(passwordAuth string) (string, error) {
 // askSSHPolicy asks sshd whether its files are valid and read vpn's own
 // first, then hands its answers in each login context to check.
 func askSSHPolicy(check func(owner, root string) error) error {
+	return askSSHPolicyWith(readSSHContexts, check)
+}
+
+func askSSHPolicyWith(read func() ([]sshContextAnswer, error), check func(owner, root string) error) error {
 	if _, err := askTool(questionTimeout, "sshd", "-t"); err != nil {
 		return refused("sshd refuses its settings files.", err)
 	}
 	if err := CheckSSHReadsVPNFirst(); err != nil {
 		return err
 	}
-	return eachSSHContext(check)
+	return eachSSHContextWith(read, check)
 }
 
 func verifySSHPolicy(passwordAuth, owner, root string) error {
@@ -417,13 +421,13 @@ func vpnSSHPasswordSetting(file string) (string, error) {
 // System asks it. sshd's answer is held against the password setting vpn's
 // own file holds, for a login from the machine itself, since vpnd has no
 // owner connection. The vpn account's way in is asked alone.
-func checkSSHKeepsVPNSettings() error {
+func checkSSHKeepsVPNSettings(read func() ([]sshContextAnswer, error)) error {
 	setting, err := vpnSSHPasswordSetting(paths.SSHDDropIn)
 	if err != nil {
 		finding, _ := sshFileFinding(err, CheckSSHReadsVPNFirst)
 		return finding
 	}
-	return askSSHPolicy(func(owner, root string) error {
+	return askSSHPolicyWith(read, func(owner, root string) error {
 		_, err := verifySSHSettings(setting, owner, root)
 		return err
 	})
@@ -431,8 +435,8 @@ func checkSSHKeepsVPNSettings() error {
 
 // checkSSHOwnerWayIn is the fact "sshd lets the vpn account log in" as
 // System asks it, with the password login sshd itself answers.
-func checkSSHOwnerWayIn() error {
-	return eachSSHContext(func(owner, _ string) error {
+func checkSSHOwnerWayIn(read func() ([]sshContextAnswer, error)) error {
+	return eachSSHContextWith(read, func(owner, _ string) error {
 		password, err := parsePasswordAuth(owner)
 		if err != nil {
 			return err
@@ -441,23 +445,43 @@ func checkSSHOwnerWayIn() error {
 	})
 }
 
-// eachSSHContext asks sshd for the vpn account and for root in each login
-// context and hands both answers to check.
-func eachSSHContext(check func(owner, root string) error) error {
+// sshContextAnswer is sshd -T's answer for the vpn account and for root in
+// one login context.
+type sshContextAnswer struct {
+	owner, root string
+}
+
+// readSSHContexts asks sshd for the vpn account and for root in each login
+// context. One round caches the answers so ssh.policy, ssh.owner, and Put
+// back's ssh-reload check do not run the same sshd -T queries again.
+func readSSHContexts() ([]sshContextAnswer, error) {
 	contexts, err := sshContexts()
 	if err != nil {
-		return err
+		return nil, err
 	}
+	answers := make([]sshContextAnswer, 0, len(contexts))
 	for _, connection := range contexts {
 		owner, err := askTool(questionTimeout, "sshd", "-T", "-C", "user="+paths.AdminUser+","+connection)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		root, err := askTool(questionTimeout, "sshd", "-T", "-C", "user=root,"+connection)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := check(owner, root); err != nil {
+		answers = append(answers, sshContextAnswer{owner: owner, root: root})
+	}
+	return answers, nil
+}
+
+// eachSSHContextWith hands each login context's sshd -T answers from read to check.
+func eachSSHContextWith(read func() ([]sshContextAnswer, error), check func(owner, root string) error) error {
+	answers, err := read()
+	if err != nil {
+		return err
+	}
+	for _, a := range answers {
+		if err := check(a.owner, a.root); err != nil {
 			return err
 		}
 	}

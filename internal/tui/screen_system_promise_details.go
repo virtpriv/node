@@ -95,9 +95,33 @@ func (s *PromiseDetailsScreen) rows(w int) []string {
 	return p.lines
 }
 
+const promiseCheckTimeLayout = "2006-01-02 15:04 UTC"
+
+func promiseDetailsSubtitle(ctx *ScreenContext) string {
+	var p app.Observation[api.PromiseFacts]
+	if ctx != nil && ctx.Status != nil {
+		p = ctx.Status.Promises
+	}
+	asking := ctx != nil && ctx.PromisesAsking
+	if !p.Known() {
+		if asking {
+			return "Checking security and configuration promises..."
+		}
+		return "No check completed yet"
+	}
+	sub := "Last checked " + p.ObservedAt.UTC().Format(promiseCheckTimeLayout)
+	if !p.Fresh() {
+		sub += " (stale)"
+	}
+	if asking {
+		sub += " — checking..."
+	}
+	return sub
+}
+
 func (s *PromiseDetailsScreen) View(w, h int) string {
 	head := newPane(w)
-	head.screenHeader("Promise Details", "Full findings from the last security and configuration check")
+	head.screenHeader("Promise Details", promiseDetailsSubtitle(s.ctx))
 	rows := s.rows(w)
 	room := max(h-len(head.lines), 1)
 	s.top = max(min(s.top, len(rows)-room), 0)

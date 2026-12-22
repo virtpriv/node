@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/virtpriv/node/internal/paths"
 	"github.com/virtpriv/node/internal/system"
@@ -121,13 +122,54 @@ func ConfigureAptTor() error {
 }
 
 // aptHost is what the checks read. That is the files under root, "" on a
-// node, and the answers of Debian's tools.
+// node, and the answers of Debian's tools. When cache is set, a single
+// round shares its apt-config and apt-get indextargets reads across facts.
 type aptHost struct {
-	root string
-	run  func(name string, args ...string) (string, error)
+	root  string
+	run   func(name string, args ...string) (string, error)
+	cache *aptCache
+}
+
+type aptCache struct {
+	settings func() (aptSettingFiles, error)
+	dump     func() ([]aptSetting, error)
+	targets  func() ([]aptTarget, error)
 }
 
 func productionAptHost() aptHost { return aptHost{run: runAptTool} }
+
+// withCache returns a copy of h that runs aptSettings, aptDump, and default
+// aptTargets at most once across all checks sharing it.
+func (h aptHost) withCache() aptHost {
+	raw := aptHost{root: h.root, run: h.run}
+	h.cache = &aptCache{
+		settings: sync.OnceValues(raw.aptSettings),
+		dump:     sync.OnceValues(raw.aptDump),
+		targets:  sync.OnceValues(func() ([]aptTarget, error) { return raw.aptTargets() }),
+	}
+	return h
+}
+
+func (h aptHost) cachedSettings() (aptSettingFiles, error) {
+	if h.cache != nil {
+		return h.cache.settings()
+	}
+	return h.aptSettings()
+}
+
+func (h aptHost) cachedDump() ([]aptSetting, error) {
+	if h.cache != nil {
+		return h.cache.dump()
+	}
+	return h.aptDump()
+}
+
+func (h aptHost) cachedTargets() ([]aptTarget, error) {
+	if h.cache != nil {
+		return h.cache.targets()
+	}
+	return h.aptTargets()
+}
 
 // aptCacheInMemory keeps the package caches apt builds in memory, so a
 // read-only apt command never saves them to /var/cache/apt.
@@ -140,10 +182,10 @@ func (h aptHost) path(p string) string { return filepath.Join(h.root, p) }
 
 // baseline reads apt's settings once and runs the three checks on them.
 func (h aptHost) baseline() AptBaseline {
-	settings, err := h.aptSettings()
+	settings, err := h.cachedSettings()
 	var dump []aptSetting
 	if err == nil {
-		dump, err = h.aptDump()
+		dump, err = h.cachedDump()
 	}
 	if err != nil {
 		return AptBaseline{err, err, err}
@@ -230,7 +272,7 @@ func (h aptHost) checkSources(settings aptSettingFiles, dump []aptSetting) error
 
 	// apt's own list comes after the files above, so a file apt cannot read
 	// is named by them first.
-	targets, err := h.aptTargets()
+	targets, err := h.cachedTargets()
 	if err != nil {
 		f.add("%v", err)
 		return f.err("remove", aptFixDebian)
@@ -1062,11 +1104,14 @@ func (h aptHost) checkUpdates(settings aptSettingFiles) error {
 // instead, since Debian's own 20auto-upgrades can hold "0" before step 10
 // writes vpn's file, which is read after it.
 func CheckNightlyValues() error {
-	h := productionAptHost()
-	settings, err := h.aptSettings()
+	return productionAptHost().checkNightlyValues()
+}
+
+func (h aptHost) checkNightlyValues() error {
+	settings, err := h.cachedSettings()
 	var dump []aptSetting
 	if err == nil {
-		dump, err = h.aptDump()
+		dump, err = h.cachedDump()
 	}
 	if err != nil {
 		return err
@@ -1307,7 +1352,7 @@ func (h aptHost) verifyAptTor() error {
 	fail := func(setting string) error {
 		return fmt.Errorf("apt would not reach deb.debian.org through Tor (%s)", setting)
 	}
-	targets, err := h.aptTargets()
+	targets, err := h.cachedTargets()
 	if err != nil {
 		return err
 	}
@@ -1327,7 +1372,7 @@ func (h aptHost) verifyAptTor() error {
 				err: fmt.Errorf("found no source for %s in %s, where vpn lists it, so no update arrives from it", uri, paths.AptSources)}
 		}
 	}
-	dump, err := h.aptDump()
+	dump, err := h.cachedDump()
 	if err != nil {
 		return err
 	}

@@ -249,3 +249,65 @@ func TestReadsAnswerBesideASlowRequest(t *testing.T) {
 	s.exitAfterUpdate()
 	<-served
 }
+
+// Connections beyond maxOpen are closed at once rather than served.
+func TestMaxOpenClosesExcessConnections(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("kernel peer credentials require Linux")
+	}
+	dir, err := os.MkdirTemp("", "vd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "s")
+	addr, _ := net.ResolveUnixAddr("unix", path)
+	ln, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{}, maxOpen)
+	release := make(chan struct{})
+	s := &server{version: "0.7.0", allowed: map[uint32]bool{uint32(os.Getuid()): true}, menu: map[string]request{
+		"hold": {deadline: time.Minute, handle: func(*call, json.RawMessage) (any, error) {
+			entered <- struct{}{}
+			<-release
+			return nil, nil
+		}},
+	}}
+	served := make(chan struct{})
+	go func() { s.serve(ln); close(served) }()
+
+	held := make([]net.Conn, 0, maxOpen)
+	for range maxOpen {
+		c, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := c.Write([]byte(`{"api":2,"verb":"hold"}` + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, c)
+		<-entered
+	}
+
+	extra, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extra.Close()
+	extra.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = extra.Write([]byte(`{"api":2,"verb":"hold"}` + "\n"))
+	var a api.Answer
+	if err := json.NewDecoder(extra).Decode(&a); err == nil {
+		t.Fatalf("connection beyond maxOpen (%d) was answered: %+v", maxOpen, a)
+	}
+
+	close(release)
+	for _, c := range held {
+		c.Close()
+	}
+	s.exitAfterUpdate()
+	<-served
+}
