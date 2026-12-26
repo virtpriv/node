@@ -49,7 +49,8 @@ const (
 	checkNameVM        = "the machine is not a container"
 	checkNameIOLogging = "sudo I/O logging is disabled"
 	checkNameDpkg      = "package system is healthy (dpkg --audit)"
-	checkNameUfw       = "ufw is installable"
+	checkNameNFTables  = "nftables is installable"
+	checkNameFirewall  = "no other firewall is active"
 	checkNameMemory    = "memory is at least 3.4 GB"
 )
 
@@ -119,7 +120,8 @@ func runPreflightChecks() []PreflightResult {
 	results = append(results,
 		PreflightResult{checkNameIOLogging, checkSudoersIOLogging(paths.SudoersFile, paths.SudoersDir, sudoPackageAbsent())},
 		PreflightResult{checkNameDpkg, checkDpkgAudit()},
-		PreflightResult{checkNameUfw, checkUfwInstallable()},
+		PreflightResult{checkNameNFTables, checkNFTablesInstallable()},
+		PreflightResult{checkNameFirewall, host.CheckNoCompetingFirewall()},
 	)
 	return append(results, foundFacts()...)
 }
@@ -442,25 +444,28 @@ func dpkgAuditVerdict(output string, err error) error {
 	return nil
 }
 
-// ── Check 4: ufw ─────────────────────────────────────────
+// ── Check 4: nftables ────────────────────────────────────
 
-// checkUfwInstallable requires that apt's package index on disk can provide
-// ufw when the engine's base-package step installs it. It works offline,
-// installs nothing, and passes at once when ufw is already present, as on a
-// resumed install.
+// checkNFTablesInstallable requires that apt's package index on disk can
+// provide nftables when the engine's base-package step installs it. It works
+// offline, installs nothing, and passes at once when nft is already present,
+// as on a resumed install.
 //
 // Since the install script became part of this binary, nothing else proves
 // apt works first. The base-package step is the first apt operation on the
-// machine, and the firewall step right after it needs ufw.
-func checkUfwInstallable() error {
-	if _, err := exec.LookPath("ufw"); err == nil {
+// machine, and the firewall step right after it needs nftables.
+func checkNFTablesInstallable() error {
+	if _, err := os.Stat("/usr/sbin/nft"); err == nil {
 		return nil
 	}
-	out, err := runAptCachePolicy("ufw", 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("apt-cache policy ufw failed: %v", err)
+	if _, err := exec.LookPath("nft"); err == nil {
+		return nil
 	}
-	return ufwCandidateVerdict(out)
+	out, err := runAptCachePolicy("nftables", 30*time.Second)
+	if err != nil {
+		return fmt.Errorf("apt-cache policy nftables failed: %v", err)
+	}
+	return nftablesCandidateVerdict(out)
 }
 
 // runAptCachePolicy runs `apt-cache policy <pkg>` with LC_ALL=C so the
@@ -482,9 +487,9 @@ func runAptCachePolicy(
 	return string(out), nil
 }
 
-// ufwCandidateVerdict parses apt-cache policy output. Installable means a
+// nftablesCandidateVerdict parses apt-cache policy output. Installable means a
 // Candidate line with a real version. Covered by the tests.
-func ufwCandidateVerdict(output string) error {
+func nftablesCandidateVerdict(output string) error {
 	for _, raw := range strings.Split(output, "\n") {
 		line := strings.TrimSpace(raw)
 		if v, ok := strings.CutPrefix(line, "Candidate:"); ok {
@@ -493,7 +498,7 @@ func ufwCandidateVerdict(output string) error {
 				return nil
 			}
 			return errors.New(
-				"apt has no installable ufw candidate, package " +
+				"apt has no installable nftables candidate, package " +
 					"lists may be broken. Run: apt-get update")
 		}
 	}

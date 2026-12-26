@@ -188,6 +188,7 @@ vpn's own files.
 | /usr/local/bin/vpn | The program. A Node Update replaces it |
 | /usr/local/bin/monerod | The pinned Monero daemon binary, installed when the Monero add-on is enabled and upgraded by Node Updates |
 | /etc/vpn/config.json | Root-owned, written when the install finishes, root:vpn mode 0640. Holds schema version and enabled add-on flags (`monero_enabled`) |
+| /etc/vpn/firewall.nft | Root-owned nftables ruleset managing only `table inet vpn_firewall` (SSH only, IPv6 dropped in both directions), mode 0644 |
 | /etc/monero/monerod.conf | Monero daemon settings, `monero:monero` mode 0640, written when the Monero add-on is enabled |
 | /etc/apt/apt.conf.d/99-vpn-apt-tor | apt through Tor only, with plain http and https off, and apt pointed at vpn's folder of sources |
 | /etc/apt/vpn.sources.d/vpn-debian.sources | Debian's archives over tor+https, the only sources apt reads. The machine's own source files stay as they were, unread |
@@ -198,6 +199,7 @@ vpn's own files.
 | /etc/fail2ban/jail.local | The SSH jail |
 | /etc/ssh/sshd_config.d/00-vpn-hardening.conf | Root's SSH login off, and the `vpn` account's logins |
 | /etc/sudoers.d/vpn | sudo for the `vpn` account, with its password |
+| /etc/systemd/system/nftables.service.d/90-vpn.conf | Overrides `nftables.service` so it loads `/etc/vpn/firewall.nft` and removes only `table inet vpn_firewall` on stop, leaving fail2ban's `table inet f2b-table` untouched |
 | /etc/systemd/system/tor@default.service.d/90-vpn-restart.conf | Tor restarted 30 seconds after a crash |
 | /etc/systemd/system/tor@default.service.d/95-vpn-monero-onion.conf | Wants `vpn-monero-onion.service` whenever Tor starts (Monero add-on) |
 | /etc/systemd/system/monerod.service | Hardened systemd unit for `monerod` (Monero add-on) |
@@ -215,7 +217,7 @@ vpn's own files.
 | /var/lib/vpn-install-bootstrap-service-layout-2 | Short-lived root-only indication while initial lifecycle authority is published |
 | /var/lib/vpn/private/layout-version | Root-only supported-layout generation record |
 | /var/lib/vpn/private/install-state.json | Root-only bounded base-install progress and completion ledger |
-| /var/lib/vpn/private/firewall-rules | Root-only copy of the firewall's rules as the install set them, to compare with |
+| /var/lib/vpn/private/firewall-ports | Root-only record of the SSH ports the install opened in the firewall, to verify against and restore with Put back |
 | /var/lib/vpn/private/monero-rpc-onion.key and monero-rpc-onion.id | Root-only Ed25519 v3 hidden service key and service ID for Monero remote wallet RPC (Monero add-on) |
 | /var/lib/vpn/private/jobs/ | Root-only records of the vpn API's jobs |
 | /var/lib/vpn/private/updates/ | Root-only managed update jobs and their records |
@@ -234,22 +236,16 @@ Debian's own that vpn writes the way Debian does.
 
 | What vpn asks | What Debian sets up |
 | --- | --- |
-| `apt-get` installs sudo, gnupg, tor, apt-transport-tor, curl, ufw, logrotate, ca-certificates, a system bus and a clock service where the machine has none, libnss-myhostname, unattended-upgrades, fail2ban, nftables and systemd-zram-generator | Each package's own files and settings. libnss-myhostname adds itself to /etc/nsswitch.conf, so the machine's name resolves with no line in /etc/hosts. unattended-upgrades keeps its /etc/apt/apt.conf.d/20auto-upgrades and 50unattended-upgrades |
+| `apt-get` installs sudo, gnupg, tor, apt-transport-tor, curl, nftables, logrotate, ca-certificates, a system bus and a clock service where the machine has none, libnss-myhostname, unattended-upgrades, fail2ban and systemd-zram-generator | Each package's own files and settings. libnss-myhostname adds itself to /etc/nsswitch.conf, so the machine's name resolves with no line in /etc/hosts. unattended-upgrades keeps its /etc/apt/apt.conf.d/20auto-upgrades and 50unattended-upgrades |
 | `adduser`, `chpasswd` and `usermod` | The `vpn` account, its group, its home /home/vpn, its password and its place in the systemd-journal group, plus the `monero` system account when the Monero add-on is enabled, in Debian's account files |
-| `ufw default`, `ufw allow` and `ufw enable` | ufw's rules and state under /etc/ufw, and the default policies in /etc/default/ufw |
-| `systemctl enable` for Tor, fail2ban, vpnd's socket, and (when enabled) `monerod.service` and `vpn-monero-onion.service`, and `timedatectl set-ntp` | systemd's links under /etc/systemd/system |
+| `systemctl enable` for nftables, Tor, fail2ban, vpnd's socket, and (when enabled) `monerod.service` and `vpn-monero-onion.service`, and `timedatectl set-ntp` | systemd's links under /etc/systemd/system |
 | vpn makes /var/log/journal where it is missing, then `systemd-tmpfiles` and a restart of journald | The journal's folder with its group and rights, as Debian's systemd README has it |
 | `sysctl --system` | The settings of /etc/sysctl.d applied |
 | vpn's reboot check writes /run/reboot-required and /run/reboot-required.pkgs | Debian's own restart flag, which Debian's kernel packages raise too. Debian's nightly job restarts the machine when it is up |
 
-The one file of Debian's that vpn changes.
-
-| Path | Change |
-| --- | --- |
-| /etc/default/ufw | `IPV6=yes` becomes `IPV6=no`, so the firewall drops all IPv6. To undo it, set `IPV6=yes` there and run `ufw reload` |
-
-vpn does not write /etc/tor/torrc, Debian's own file. The install refuses a
-machine where it holds settings.
+vpn does not edit any Debian-owned configuration file (including `/etc/tor/torrc`
+and `/etc/nftables.conf`). The install refuses a machine where `/etc/tor/torrc`
+holds settings or another firewall is already active.
 
 `/etc/vpn/config.json` is written once every install step is recorded. It is
 how the TUI and the update tell a finished install. The install record,

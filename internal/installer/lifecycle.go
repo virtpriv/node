@@ -80,7 +80,7 @@ func productionLifecycleFS() lifecycleFS {
 		// A path joins the list when the install creates it and it cannot
 		// exist on a fresh machine. So the vpn program and its log stay off
 		// it, since both exist before a fresh install starts, and so do
-		// Debian's own files, the one vpn changes among them.
+		// Debian's own files.
 		unmarkedPaths: []string{
 			paths.VarLibVPN,
 			paths.ConfigDir,
@@ -92,6 +92,7 @@ func productionLifecycleFS() lifecycleFS {
 			paths.AptNightly,
 			paths.AptRebootCheck,
 			paths.DisableIPv6Conf,
+			paths.NFTablesDropIn,
 			paths.TorRestartDropIn,
 			paths.JournaldDropIn,
 			paths.LogRotate,

@@ -85,7 +85,7 @@ func InstallBasePackages(ctx context.Context, say func(string)) error {
 	if err := job.run(ctx, "Installing the packages",
 		sentence("Debian's package tool did not finish installing the packages.", func() error {
 			return aptGet(job, "satisfy",
-				"sudo", "gnupg", "tor", "apt-transport-tor", "curl", "ufw", "logrotate",
+				"sudo", "gnupg", "tor", "apt-transport-tor", "curl", "nftables", "logrotate",
 				"ca-certificates", "default-dbus-system-bus | dbus-system-bus", "systemd-timesyncd | time-daemon",
 				"libnss-myhostname")
 		})); err != nil {
@@ -229,16 +229,14 @@ const aptRebootCheckHook = `// Virtual Private Node checks after each package ch
 DPkg::Post-Invoke {"if [ -x ` + paths.BinaryPath + ` ]; then ` + paths.BinaryPath + ` reboot-check || true; fi";};
 `
 
-// InstallFail2ban installs the SSH intrusion-prevention service and
-// nftables, once Debian's own job is not running. Debian's fail2ban bans
-// through nft, which only the nftables package brings. fail2ban merely
-// recommends it, so a host that already has iptables gets none, and its bans
-// would be recorded but never enforced. nftables' own service stays off.
+// InstallFail2ban installs the SSH intrusion-prevention service once Debian's
+// own job is not running. Debian's fail2ban bans through nft (provided by the
+// nftables package installed in InstallBasePackages).
 func InstallFail2ban(ctx context.Context, say func(string)) error {
 	job := newDebianAptJob(say)
 	return job.run(ctx, "Installing fail2ban",
 		sentence("Debian's package tool did not finish installing fail2ban.",
-			func() error { return aptGet(job, "install", "fail2ban", "nftables") }))
+			func() error { return aptGet(job, "install", "fail2ban") }))
 }
 
 var (

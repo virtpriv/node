@@ -450,9 +450,10 @@ func thenAsk(write func() error, facts ...func() error) func() error {
 //
 // The firewall step comes right after the single apt operation outside Tor,
 // so denying incoming traffic is in place before anything else. Outgoing
-// traffic stays allowed so Tor can start behind it, and `ufw enable` does not
-// break established SSH sessions. The base upgrade, a large download on an
-// old image, waits until apt goes through Tor.
+// traffic stays allowed so Tor can start behind it, and loading
+// /etc/vpn/firewall.nft allows established flows so SSH sessions stay open.
+// The base upgrade, a large download on an old image, waits until apt goes
+// through Tor.
 func buildInstallSteps(dec *InstallDecisions, holdRestarts func() error) []InstallStep {
 	return []InstallStep{
 		{Key: vpnProgramStep,
@@ -471,12 +472,8 @@ func buildInstallSteps(dec *InstallDecisions, holdRestarts func() error) []Insta
 				return holdRestarts()
 			}},
 		{Key: "firewall", Name: "Closing every port except SSH",
-			Run: plain(thenAsk(func() error {
-				if err := host.ConfigureInitialFirewall(); err != nil {
-					return err
-				}
-				return host.SaveFirewallRules()
-			}, host.CheckOnlySSHAnswers))},
+			Run: plain(thenAsk(host.ConfigureInitialFirewall,
+				host.CheckOnlySSHAnswers, host.CheckFirewallRules))},
 		{Key: "host.prep",
 			Name: "Checking the host name and clock sync",
 			Run:  plain(host.PrepareBaseHost)},

@@ -271,24 +271,24 @@ func TestDpkgAuditVerdict(t *testing.T) {
 	}
 }
 
-// ── ufwCandidateVerdict ──────────────────────────────────
+// ── nftablesCandidateVerdict ─────────────────────────────
 
-func TestUfwCandidateVerdict(t *testing.T) {
-	good := "ufw:\n" +
+func TestNFTablesCandidateVerdict(t *testing.T) {
+	good := "nftables:\n" +
 		"  Installed: (none)\n" +
-		"  Candidate: 0.36.2-9\n" +
+		"  Candidate: 1.1.3-1\n" +
 		"  Version table:\n" +
-		"     0.36.2-9 500\n"
-	if err := ufwCandidateVerdict(good); err != nil {
+		"     1.1.3-1 500\n"
+	if err := nftablesCandidateVerdict(good); err != nil {
 		t.Errorf("real candidate refused: %v", err)
 	}
 
-	none := "ufw:\n  Installed: (none)\n  Candidate: (none)\n"
-	if err := ufwCandidateVerdict(none); err == nil {
+	none := "nftables:\n  Installed: (none)\n  Candidate: (none)\n"
+	if err := nftablesCandidateVerdict(none); err == nil {
 		t.Error("Candidate (none) accepted")
 	}
 
-	if err := ufwCandidateVerdict(""); err == nil {
+	if err := nftablesCandidateVerdict(""); err == nil {
 		t.Error("empty output accepted")
 	}
 }

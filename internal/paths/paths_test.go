@@ -12,6 +12,7 @@ func TestLifecycleStateUsesPrivateBoundary(t *testing.T) {
 		"layout version":   LayoutVersion,
 		"install ledger":   InstallStateFile,
 		"password marker":  PasswordPendingMarker,
+		"firewall ports":   FirewallPorts,
 		"monero onion key": MoneroRPCOnionKey,
 		"monero onion id":  MoneroRPCOnionID,
 	} {

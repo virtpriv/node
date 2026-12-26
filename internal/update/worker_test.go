@@ -302,7 +302,7 @@ func TestNodeCheckRefusesChangedOrUnreadableSettings(t *testing.T) {
 
 func TestWorkerAcceptsImplementedHostStep(t *testing.T) {
 	m := workflowFixture().Review.Manifest
-	m.HostSteps = []string{"fail2ban-ssh-normal-mode"}
+	m.HostSteps = []string{"fail2ban-ssh-normal-mode", "ufw-to-nftables"}
 	if err := m.Validate(); err != nil {
 		t.Fatalf("manifest failed validation: %v", err)
 	}

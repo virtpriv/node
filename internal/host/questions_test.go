@@ -20,48 +20,58 @@ func TestAskToolStopsAtItsLimit(t *testing.T) {
 	}
 }
 
-// ss's lines as Debian 13.8 prints them for UDP alone, with no protocol
-// column (a booted VM), and the forms no image showed.
+// Live nftables ruleset verification for "only SSH answers from outside":
+// accepts vpn's drop-by-default table with sshd's observed ports, and refuses
+// extra open TCP ports or foreign tables.
 func TestOnlySSHAnswers(t *testing.T) {
-	plain := `UNCONN 0      0               0.0.0.0:5355 0.0.0.0:* users:(("systemd-resolve",pid=388,fd=11))
-UNCONN 0      0            127.0.0.54:53   0.0.0.0:* users:(("systemd-resolve",pid=388,fd=20))
-UNCONN 0      0         127.0.0.53%lo:53   0.0.0.0:* users:(("systemd-resolve",pid=388,fd=18))
-UNCONN 0      0      10.0.2.15%enp0s2:68   0.0.0.0:* users:(("systemd-network",pid=693,fd=30))
-UNCONN 0      0                  [::]:5355    [::]:* users:(("systemd-resolve",pid=388,fd=13))
-`
-	if err := listenersVerdict(plain); err != nil {
-		t.Fatalf("refused Debian's listeners: %v", err)
+	obs := func() (SSHObservation, error) { return SSHObservation{Ports: []int{22}}, nil }
+	goodRS, err := parseNFTRuleset(nftJSONFixture(t, []int{22}, true))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		line   string
-		refuse bool
-	}{
-		{`UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("avahi-daemon",pid=1,fd=12))`, true},
-		{`UNCONN 0 0 [::]:5353 [::]:* users:(("avahi-daemon",pid=1,fd=13))`, true},
-		{`UNCONN 0 0 *:1900 *:*`, true},
-		{`UNCONN 0 0 192.168.1.5%eth0:1900 0.0.0.0:* users:(("minissdpd",pid=1,fd=3))`, true},
-		{`UNCONN 0 0 127.0.0.1:5353 0.0.0.0:* users:(("x",pid=1,fd=3))`, false},
-		{`UNCONN 0 0 [::1]:1900 [::]:* users:(("x",pid=1,fd=3))`, false},
-	} {
-		err := listenersVerdict(plain + tc.line + "\n")
-		if (err != nil) != tc.refuse {
-			t.Errorf("%s: got %v", tc.line, err)
-		}
+	if err := checkOnlySSHAnswers(obs, func() (parsedNFTRuleset, error) { return goodRS, nil }); err != nil {
+		t.Fatalf("refused vpn's nftables ruleset: %v", err)
+	}
+	extraPortRS, err := parseNFTRuleset(nftJSONFixture(t, []int{22, 8080}, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkOnlySSHAnswers(obs, func() (parsedNFTRuleset, error) { return extraPortRS, nil }); err == nil || !strings.Contains(err.Error(), "8080") {
+		t.Fatalf("extra open port: %v", err)
 	}
 }
 
-// The firewall's text compared by rule, its counters and time left out.
+// Persistent and live firewall verification against saved install ports.
 func TestFirewallRules(t *testing.T) {
-	saved := "*filter\n:INPUT DROP [0:0]\n:ufw-user-input - [0:0]\n-A ufw-user-input -p tcp -m tcp --dport 22 -j ACCEPT\nCOMMIT\n"
-	if err := firewallVerdict(saved, saved); err != nil {
+	withInitialFirewallTestDeps(t)
+	wantCfg, err := renderFirewallNFT([]int{22})
+	if err != nil {
 		t.Fatal(err)
 	}
-	added := strings.Replace(saved, "COMMIT", "-A ufw-user-input -p tcp -m tcp --dport 8080 -j ACCEPT\nCOMMIT", 1)
-	if err := firewallVerdict(saved, added); err == nil || !strings.Contains(err.Error(), "--dport 8080") {
+	readFirewallPortsFile = func() ([]byte, error) { return []byte("22\n"), nil }
+	readFirewallConfigFile = func() ([]byte, error) { return []byte(wantCfg), nil }
+	readFirewallDropInFile = func() ([]byte, error) { return []byte(nftablesDropIn), nil }
+	units := func() (map[string]firewallUnitInfo, error) { return healthyFirewallUnits(), nil }
+
+	goodRS, err := parseNFTRuleset(nftJSONFixture(t, []int{22}, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFirewallRules(func() (parsedNFTRuleset, error) { return goodRS, nil }, units); err != nil {
+		t.Fatal(err)
+	}
+	addedRS, err := parseNFTRuleset(nftJSONFixture(t, []int{22, 8080}, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFirewallRules(func() (parsedNFTRuleset, error) { return addedRS, nil }, units); err == nil || !strings.Contains(err.Error(), "8080") {
 		t.Fatalf("added rule: %v", err)
 	}
-	gone := strings.Replace(saved, "-A ufw-user-input -p tcp -m tcp --dport 22 -j ACCEPT\n", "", 1)
-	if err := firewallVerdict(saved, gone); err == nil || !strings.Contains(err.Error(), "--dport 22") {
+	goneRS, err := parseNFTRuleset(nftJSONFixture(t, nil, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFirewallRules(func() (parsedNFTRuleset, error) { return goneRS, nil }, units); err == nil || !strings.Contains(err.Error(), "22") {
 		t.Fatalf("removed rule: %v", err)
 	}
 }

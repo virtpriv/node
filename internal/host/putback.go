@@ -114,18 +114,9 @@ var repairs = []repair{
 			return "put vpn's sudo rule back", nil
 		},
 		func() error { return putBackOperatorSudo(paths.AdminSudoers, sudoOutput) }},
-	{"firewall", "Putting back the firewall as vpn set it", []string{"firewall.rules"},
+	{"firewall", "Putting back the firewall as vpn set it", []string{"firewall.answers", "firewall.rules"},
 		func(r *round) (string, error) {
-			rules, enable, err := readFirewallPlanWith(r.sshObs, r.ufwAdded)
-			switch {
-			case err != nil:
-				return "", err
-			case enable:
-				return "switch the firewall on", nil
-			case len(rules) > 0:
-				return "put the firewall's SSH rule back", nil
-			}
-			return "", nil
+			return firewallChangedWith(r.sshObs, r.nftRuleset, r.firewallUnits)
 		},
 		putBackFirewall},
 	{"ipv6", "Turning IPv6 off", []string{"ipv6.disabled"},
@@ -393,89 +384,116 @@ func journalChanged(checkStorage, checkOnDisk func() error) (string, error) {
 	return "", nil
 }
 
-// vpnFirewallRule is a rule the install's firewall step adds for an SSH
-// port, as ufw's list of added rules prints it and as iptables-save prints
-// it in the copy the install kept.
-func vpnFirewallRule(port int) (added, saved string) {
-	return fmt.Sprintf("ufw allow %d/tcp", port), fmt.Sprintf("-A ufw-user-input -p tcp -m tcp --dport %d -j ACCEPT", port)
+type firewallPutBackState struct {
+	savedPorts       []int
+	sshPorts         []int
+	configMatches    bool
+	dropInMatches    bool
+	serviceHealthy   bool
+	competingService bool
+	liveTablePresent bool
+	liveTableMatches bool
 }
 
-// firewallPlan reads ufw's answers and says what Put back does with the
-// firewall. rules are the SSH ports whose rule is gone and was the
-// install's, by the copy the install kept. enable is a firewall that is
-// switched off. It is switched on only when every port sshd listens on then
-// has its rule, or the owner's own connection could be shut out. While ufw
-// holds an added rule that is not vpn's, nothing is done: the owner may have
-// put a narrower rule in the place of vpn's, and switching the firewall on
-// would put the owner's rules in force.
-func firewallPlan(status, added, saved string, ports []int) (rules []int, enable bool) {
-	kept := strings.Split(saved, "\n")
-	var have []string
-	// The first line is ufw's heading, "(None)" stands for no rule.
-	for _, line := range strings.Split(added, "\n")[1:] {
-		if line = strings.TrimSpace(line); line != "" && line != "(None)" {
-			have = append(have, line)
+// firewallPutBackLabel decides whether Put back can safely restore vpn's
+// firewall and what action phrase System displays.
+//
+// Put back restores only vpn's own files (/etc/vpn/firewall.nft and
+// 90-vpn.conf), nftables.service, and table inet vpn_firewall. It is never
+// offered when savedPorts does not cover every port sshd currently listens on
+// (which could lock out an SSH port added after install), when a competing
+// firewall service is enabled or active, or when every piece vpn owns already
+// matches (e.g. only a foreign nftables table exists).
+func firewallPutBackLabel(s firewallPutBackState) string {
+	if len(s.savedPorts) == 0 || s.competingService {
+		return ""
+	}
+	for _, p := range s.sshPorts {
+		if !slices.Contains(s.savedPorts, p) {
+			return ""
 		}
 	}
-	covered := true
-	for _, p := range ports {
-		rule, copied := vpnFirewallRule(p)
-		switch i := slices.Index(have, rule); {
-		case i >= 0:
-			have = slices.Delete(have, i, i+1)
-		case slices.Contains(kept, copied):
-			rules = append(rules, p)
-		default:
-			covered = false
-		}
+	if s.configMatches && s.dropInMatches && s.serviceHealthy && s.liveTableMatches {
+		return ""
 	}
-	if len(have) > 0 {
-		return nil, false
+	if s.configMatches && s.dropInMatches && !s.serviceHealthy && !s.liveTablePresent {
+		return "switch the firewall on"
 	}
-	return rules, covered && strings.HasPrefix(status, "Status: inactive")
+	return "put vpn's firewall settings back"
 }
 
-func readFirewallPlan() (rules []int, enable bool, err error) {
-	return readFirewallPlanWith(observeSSHForFirewall, askAddedRules)
-}
-
-func readFirewallPlanWith(observeSSH func() (SSHObservation, error), readAdded func() (string, error)) (rules []int, enable bool, err error) {
+func readFirewallPutBackState(
+	observeSSH func() (SSHObservation, error),
+	readRS func() (parsedNFTRuleset, error),
+	readUnits func() (map[string]firewallUnitInfo, error),
+) (firewallPutBackState, error) {
 	obs, err := observeSSH()
 	if err != nil {
-		return nil, false, fmt.Errorf("observe SSH ports: %w", err)
+		return firewallPutBackState{}, fmt.Errorf("observe SSH ports: %w", err)
 	}
-	status, err := askTool(questionTimeout, "ufw", "status")
+	savedPorts, err := readFirewallPorts()
 	if err != nil {
-		return nil, false, fmt.Errorf("cannot read whether the firewall is on: %w", err)
+		if u, ok := errors.AsType[unread](err); ok && u.stands {
+			return firewallPutBackState{sshPorts: obs.Ports}, nil
+		}
+		return firewallPutBackState{}, err
 	}
-	added, err := readAdded()
+	wantNFT, err := renderFirewallNFT(savedPorts)
 	if err != nil {
-		return nil, false, fmt.Errorf("cannot read the firewall's rules: %w", err)
+		return firewallPutBackState{}, err
 	}
-	saved, err := os.ReadFile(paths.FirewallRules)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, false, cannotRead("", fmt.Errorf("cannot read %s: %w", paths.FirewallRules, unwrapPath(err)))
+	cfgData, cfgErr := readFirewallConfigFile()
+	if cfgErr != nil && !errors.Is(cfgErr, fs.ErrNotExist) {
+		return firewallPutBackState{}, cannotRead("", fmt.Errorf("cannot read %s: %w", paths.FirewallConfig, unwrapPath(cfgErr)))
 	}
-	rules, enable = firewallPlan(status, added, string(saved), obs.Ports)
-	return rules, enable, nil
+	dropInData, dropInErr := readFirewallDropInFile()
+	if dropInErr != nil && !errors.Is(dropInErr, fs.ErrNotExist) {
+		return firewallPutBackState{}, cannotRead("", fmt.Errorf("cannot read %s: %w", paths.NFTablesDropIn, unwrapPath(dropInErr)))
+	}
+	rs, err := readRS()
+	if err != nil {
+		return firewallPutBackState{}, err
+	}
+	units, err := readUnits()
+	if err != nil {
+		return firewallPutBackState{}, err
+	}
+	tableKey := nftTableKey{nftTableFamily, nftTableName}
+	return firewallPutBackState{
+		savedPorts:       savedPorts,
+		sshPorts:         obs.Ports,
+		configMatches:    cfgErr == nil && string(cfgData) == wantNFT,
+		dropInMatches:    dropInErr == nil && string(dropInData) == nftablesDropIn,
+		serviceHealthy:   nftablesUnitHealthy(units),
+		competingService: anyCompetingFirewallUnit(units),
+		liveTablePresent: rs.tables[tableKey],
+		liveTableMatches: verifyVPNFirewallTable(rs, savedPorts, true) == nil,
+	}, nil
 }
 
-// putBackFirewall adds vpn's SSH rules that are gone, then switches ufw on,
-// in the install's order.
+func firewallChangedWith(
+	observeSSH func() (SSHObservation, error),
+	readRS func() (parsedNFTRuleset, error),
+	readUnits func() (map[string]firewallUnitInfo, error),
+) (string, error) {
+	s, err := readFirewallPutBackState(observeSSH, readRS, readUnits)
+	if err != nil {
+		return "", err
+	}
+	return firewallPutBackLabel(s), nil
+}
+
+// putBackFirewall restores /etc/vpn/firewall.nft, vpn's nftables.service
+// drop-in, and nftables.service with the SSH ports recorded at install.
 func putBackFirewall() error {
-	rules, enable, err := readFirewallPlan()
+	s, err := readFirewallPutBackState(observeSSHForFirewall, readNFTRuleset, readFirewallUnits)
 	if err != nil {
 		return err
 	}
-	for _, p := range rules {
-		if err := system.RunRoot("ufw", "allow", fmt.Sprintf("%d/tcp", p)); err != nil {
-			return err
-		}
+	if firewallPutBackLabel(s) == "" {
+		return nil
 	}
-	if enable {
-		return system.RunRoot("ufw", "--force", "enable")
-	}
-	return nil
+	return applyFirewall(s.savedPorts, false)
 }
 
 // offerWait is how long a read waits for what Put back would do, once its
