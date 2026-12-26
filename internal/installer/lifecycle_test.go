@@ -291,8 +291,8 @@ func TestLifecycleIgnoresAccountsThatAreNotItsOwn(t *testing.T) {
 	}
 }
 
-// These sixteen paths are what this installer creates. The program and its log
-// are left out, since they exist before a fresh install starts.
+// These seventeen paths are what this installer creates. The program and its
+// log are left out, since they exist before a fresh install starts.
 func TestProductionLifecycleEvidenceInventory(t *testing.T) {
 	fs := productionLifecycleFS()
 	want := []string{
@@ -306,6 +306,7 @@ func TestProductionLifecycleEvidenceInventory(t *testing.T) {
 		paths.AptNightly,
 		paths.AptRebootCheck,
 		paths.DisableIPv6Conf,
+		paths.NFTablesDropIn,
 		paths.TorRestartDropIn,
 		paths.JournaldDropIn,
 		paths.LogRotate,

@@ -24,7 +24,7 @@ import (
 const (
 	// aptToolTimeout limits apt's tools and the programs the apt checks ask.
 	aptToolTimeout = 60 * time.Second
-	// questionTimeout limits sshd, ss, iptables-save and fail2ban-client,
+	// questionTimeout limits sshd, nft, systemctl and fail2ban-client,
 	// which had no limit before. About thirty times the slowest of them on an
 	// emulated VM.
 	questionTimeout = 30 * time.Second

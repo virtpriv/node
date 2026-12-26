@@ -7,8 +7,9 @@ package paths
 // ── Configuration ────────────────────────────────────────
 
 const (
-	ConfigDir  = "/etc/vpn"
-	ConfigFile = "/etc/vpn/config.json"
+	ConfigDir      = "/etc/vpn"
+	ConfigFile     = "/etc/vpn/config.json"
+	FirewallConfig = ConfigDir + "/firewall.nft"
 
 	VarLibVPN = "/var/lib/vpn"
 
@@ -26,9 +27,13 @@ const (
 	PasswordPendingMarker = PrivateDir + "/password-pending"
 	// JobsDir holds one folder per job of the vpn API, root only.
 	JobsDir = PrivateDir + "/jobs"
-	// FirewallRules is the firewall's rules as the install's firewall step
-	// left them, kept to compare with.
-	FirewallRules = PrivateDir + "/firewall-rules"
+	// FirewallPorts holds the sorted SSH ports the install's firewall step
+	// opened, one per line, so verification and Put back know what the install
+	// allowed without opening ports added later.
+	FirewallPorts = PrivateDir + "/firewall-ports"
+	// LegacyFirewallRules is the iptables-save snapshot written by v0.8.0's
+	// UFW firewall step, removed by the ufw-to-nftables update migration.
+	LegacyFirewallRules = PrivateDir + "/firewall-rules"
 
 	// MoneroRPCOnionKey and MoneroRPCOnionID hold the root-only Ed25519 v3
 	// key and service ID for Monero's Tor RPC hidden service, registered via
@@ -84,6 +89,12 @@ const (
 // ── Systemd ──────────────────────────────────────────────
 
 const (
+	// NFTablesDropIn overrides Debian's nftables.service so it loads only
+	// vpn's firewall file (/etc/vpn/firewall.nft) and removes only table inet
+	// vpn_firewall on stop instead of flushing the entire ruleset (which would
+	// wipe fail2ban's table inet f2b-table).
+	NFTablesDropIn = "/etc/systemd/system/nftables.service.d/90-vpn.conf"
+
 	// TorRestartDropIn makes systemd wait 30 seconds between restarts of the
 	// real Tor after a crash. With systemd's defaults it gives up after five
 	// quick tries.
@@ -122,6 +133,8 @@ const (
 	SudoersFile = "/etc/sudoers"
 	SudoersDir  = "/etc/sudoers.d"
 
+	// UFWDefault is Debian's ufw defaults file. Fresh installs never touch it;
+	// the ufw-to-nftables migration restores IPV6=no -> IPV6=yes on v0.8.0 nodes.
 	UFWDefault = "/etc/default/ufw"
 	// SSHDDropIn precedes ordinary provider drop-ins. Its Match blocks scope
 	// owner authentication. Effective policy is verified before SSH restarts.

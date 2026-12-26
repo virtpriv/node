@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"strconv"
 
 	"github.com/virtpriv/node/internal/paths"
 	"github.com/virtpriv/node/internal/system"
@@ -12,11 +13,50 @@ import (
 
 // CreateOperatorAccount creates the owner during an admitted base installation.
 // SSH keys are added explicitly by the owner after installation.
+// If /etc/vpn was already created by the earlier firewall step (before the vpn
+// group existed), its group ownership is normalized to root:vpn 0750 so later
+// config.Save checks see the final owner.
 func CreateOperatorAccount() error {
 	if os.Geteuid() != 0 {
 		return errors.New("initial operator access requires root")
 	}
-	return ensureOperatorAccount(user.Lookup, system.RunRoot)
+	if err := ensureOperatorAccount(user.Lookup, system.RunRoot); err != nil {
+		return err
+	}
+	return ensureConfigDirGroup(paths.ConfigDir, paths.AdminUser, user.LookupGroup, os.Chown, os.Chmod)
+}
+
+func ensureConfigDirGroup(
+	dir, groupName string,
+	lookupGroup func(string) (*user.Group, error),
+	chown func(string, int, int) error,
+	chmod func(string, os.FileMode) error,
+) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", dir, err)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is not a real directory", dir)
+	}
+	grp, err := lookupGroup(groupName)
+	if err != nil {
+		return fmt.Errorf("look up operator group %s: %w", groupName, err)
+	}
+	gid, err := strconv.Atoi(grp.Gid)
+	if err != nil {
+		return fmt.Errorf("parse operator group %s gid %q: %w", groupName, grp.Gid, err)
+	}
+	if err := chown(dir, 0, gid); err != nil {
+		return fmt.Errorf("chown %s: %w", dir, err)
+	}
+	if err := chmod(dir, 0o750); err != nil {
+		return fmt.Errorf("chmod %s: %w", dir, err)
+	}
+	return nil
 }
 
 // Keep lookup and creation together: failure to observe an account is not proof

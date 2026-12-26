@@ -18,7 +18,7 @@ called rlvpn. None of those releases are maintained. If you run one,
 ## What gets installed
 
 - **Tor:** updates and every download once the installer has set up Tor go through Tor. The exceptions are listed under [Privacy & Network Traffic](#privacy--network-traffic). On the base install Tor carries outgoing traffic only with no onion address, the optional Monero add-on registers a private Tor v3 hidden service for remote wallet RPC
-- **UFW firewall:** deny all incoming except SSH
+- **nftables firewall:** deny all incoming except SSH
 - **fail2ban:** brute force protection
 - **Unattended upgrades:** automatic Debian updates, security fixes included, checked every day, with a restart right after when an update needs one
 - **NTP clock sync:** an accurate clock, which Tor and HTTPS need
@@ -78,8 +78,8 @@ For maintainers and contributors: [How vpn Works Inside](docs/developing.md),
 - Updates and downloads go through Tor (SOCKS5 port 9050). The exceptions are listed under Privacy & Network Traffic below
 - IPv6 turned off, and the firewall drops all IPv6, to prevent Tor bypass
 - Stream isolation: each vpn download, release check and Tor exit check uses its own Tor circuit; apt uses its own Tor circuit
-- UFW firewall: SSH only, on the port(s) sshd listens on at install
-- Fail2ban: SSH brute-force protection on the same ports. A port you add to sshd later needs its own ufw rule and jail port
+- nftables firewall: SSH only, on the port(s) sshd listens on at install
+- Fail2ban: SSH brute-force protection on the same ports. A port you add to sshd later needs its own firewall rule and jail port
 - Root SSH disabled by the installer
 - SSH password controls apply to `vpn`. Other accounts retain their host password-authentication policy. Keyboard-interactive authentication and X11 forwarding are disabled for `vpn`. Native password changes require the current account password.
 - Tor runs with Debian's own settings. Its control socket is open only to root and to Tor itself, the installer's Tor check and the optional Monero add-on's hidden service registration use it without modifying `/etc/tor/torrc`
@@ -99,7 +99,7 @@ through Tor. After that, the installer makes two types of network calls:
 
 **Phase 1 (clearnet, unavoidable):**
 - `apt-get update`: Debian package index refresh
-- one `apt-get satisfy`: Tor, ufw and base tools,
+- one `apt-get satisfy`: Tor, nftables and base tools,
   from Debian package mirrors
 - NTP time sync enablement: ongoing clock sync queries to the
   Debian NTP pool (continues after install)

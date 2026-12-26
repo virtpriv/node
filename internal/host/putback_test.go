@@ -261,40 +261,67 @@ func TestPutBackAnswersFactsSystemAsks(t *testing.T) {
 	}
 }
 
-// The firewall's put back, with ufw's own words from a booted VM. A rule is
-// vpn's to add back only when the copy the install kept holds it. A port
-// sshd listens on that the install never opened is not opened. A firewall
-// that is switched off is switched on only when no port sshd listens on
-// would then be shut.
+// The firewall's put back restores vpn's own nftables config, drop-in, and
+// nftables.service with the SSH ports recorded at install. It is refused when
+// savedPorts would shut out a port sshd listens on, when a competing firewall
+// service is active/enabled, or when every piece vpn owns already matches.
 func TestFirewallPutBack(t *testing.T) {
-	const (
-		on    = "Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere"
-		off   = "Status: inactive"
-		head  = "Added user rules (see 'ufw status' for running firewall):"
-		ssh22 = head + "\nufw allow 22/tcp"
-		none  = head + "\n(None)"
-		saved = ":ufw-user-input - [0:0]\n-A ufw-before-input -j ufw-user-input\n-A ufw-user-input -p tcp -m tcp --dport 22 -j ACCEPT\n"
-	)
+	healthy := firewallPutBackState{
+		savedPorts:       []int{22},
+		sshPorts:         []int{22},
+		configMatches:    true,
+		dropInMatches:    true,
+		serviceHealthy:   true,
+		liveTablePresent: true,
+		liveTableMatches: true,
+	}
 	for _, tc := range []struct {
-		name          string
-		status, added string
-		ports         []int
-		rules         []int
-		enable        bool
+		name   string
+		mutate func(*firewallPutBackState)
+		want   string
 	}{
-		{"as the install left it", on, ssh22, []int{22}, nil, false},
-		{"switched off", off, ssh22, []int{22}, nil, true},
-		{"vpn's rule gone", on, none, []int{22}, []int{22}, false},
-		{"switched off and vpn's rule gone", off, none, []int{22}, []int{22}, true},
-		{"a port sshd got after the install", on, ssh22, []int{22, 2222}, nil, false},
-		{"switched off with a port that has no rule", off, ssh22, []int{22, 2222}, nil, false},
-		{"the owner's narrower rule in place of vpn's", on, head + "\nufw limit 22/tcp", []int{22}, nil, false},
-		{"switched off with a rule of the owner's", off, ssh22 + "\nufw allow 443/tcp", []int{22}, nil, false},
+		{"as the install left it", func(*firewallPutBackState) {}, ""},
+		{"switched off with config intact", func(s *firewallPutBackState) {
+			s.serviceHealthy = false
+			s.liveTablePresent = false
+			s.liveTableMatches = false
+		}, "switch the firewall on"},
+		{"live rules modified", func(s *firewallPutBackState) {
+			s.liveTableMatches = false
+		}, "put vpn's firewall settings back"},
+		{"firewall.nft edited", func(s *firewallPutBackState) {
+			s.configMatches = false
+		}, "put vpn's firewall settings back"},
+		{"drop-in missing or edited", func(s *firewallPutBackState) {
+			s.dropInMatches = false
+		}, "put vpn's firewall settings back"},
+		{"service disabled while table still loaded", func(s *firewallPutBackState) {
+			s.serviceHealthy = false
+		}, "put vpn's firewall settings back"},
+		{"missing saved ports refuses put back", func(s *firewallPutBackState) {
+			s.savedPorts = nil
+			s.liveTableMatches = false
+		}, ""},
+		{"new sshd port not in saved ports refuses put back", func(s *firewallPutBackState) {
+			s.sshPorts = []int{22, 2222}
+			s.serviceHealthy = false
+			s.liveTablePresent = false
+			s.liveTableMatches = false
+		}, ""},
+		{"competing firewall service refuses put back", func(s *firewallPutBackState) {
+			s.competingService = true
+			s.serviceHealthy = false
+			s.liveTablePresent = false
+			s.liveTableMatches = false
+		}, ""},
 	} {
-		rules, enable := firewallPlan(tc.status, tc.added, saved, tc.ports)
-		if !slices.Equal(rules, tc.rules) || enable != tc.enable {
-			t.Errorf("%s: adds %v and switches on %v, want %v and %v", tc.name, rules, enable, tc.rules, tc.enable)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			s := healthy
+			tc.mutate(&s)
+			if got := firewallPutBackLabel(s); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

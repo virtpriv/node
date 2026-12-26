@@ -77,7 +77,7 @@ The plan has these fields:
 | `minimum_free_mib` | Free space, at least 1024 MiB, that must remain on the update staging filesystem (`/var/lib/vpn/private/updates`) and on `/var/lib/monero` when Monero is affected. Checked before downloading (when Monero is affected) and again before any service stops or `vpn` is replaced |
 | `sources` | Exact tested objects containing `vpn` and optional `monero`. An empty or omitted `monero` version means the Monero add-on is not installed |
 | `monero` | Object with four-part numeric `version` and lowercase upstream archive `sha256`, both equal to the values pinned in `internal/component/versions.go` at the release commit |
-| `host_steps` | Ordered operation IDs implemented in the target worker (`internal/update/host_steps.go`). Currently implemented: `fail2ban-ssh-normal-mode` |
+| `host_steps` | Ordered operation IDs implemented in the target worker (`internal/update/host_steps.go`). Currently implemented: `fail2ban-ssh-normal-mode`, `ufw-to-nftables` |
 | `host_services` | Optional affected component names (such as `monero`) for host steps. Absent add-ons are never enabled or affected; an affected component whose binary version did not change is guarded, stopped, started, and health-checked without redownloading its archive |
 | `recovery_from` | Optional exact vpn archive digests this release can repair |
 | `bridge` | Optional earlier vpn version. A node this plan does not admit is told to install that release first. The bridge of a stable release must be stable |
@@ -115,8 +115,19 @@ Currently implemented host steps:
   current release's normal-mode SSH jail for sshd's observed ports, ensures
   `fail2ban.service` is enabled and active, and verifies the live jail. It is a
   no-op when the file already matches, `fail2ban.service` is active, and the
-  live jail passes verification. Retire a step from `host_steps.go` once no
-  admitted source release still needs it.
+  live jail passes verification.
+- `ufw-to-nftables`: migrates a `v0.8.0` node from UFW to vpn's native nftables
+  firewall. Its pre-mutation check observes sshd's ports, confirms `nft` and
+  `nftables.service` are available, and refuses competing firewalls or custom
+  non-vpn rules. It loads `table inet vpn_firewall` and enables
+  `nftables.service` before disabling UFW and `ufw.service`, restores
+  `IPV6=yes` in `/etc/default/ufw`, deletes strictly empty leftover `ip`/`ip6`
+  tables, removes `/var/lib/vpn/private/firewall-rules`, and verifies the live
+  ruleset, persisted files, and preservation of fail2ban's `table inet
+  f2b-table`. It is a no-op once already migrated.
+
+Retire a step from `host_steps.go` once no admitted source release still needs
+it.
 
 ## Release candidates and publication
 

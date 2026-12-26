@@ -96,7 +96,8 @@ type round struct {
 	sshLoaded      func() error
 	sshPolicy      func() error
 	sshOwner       func() error
-	ufwAdded       func() (string, error)
+	nftRuleset     func() (parsedNFTRuleset, error)
+	firewallUnits  func() (map[string]firewallUnitInfo, error)
 	journalStorage func() error
 	journalOnDisk  func() error
 	// flag is the restart flag, read once for the fact and for Restart.
@@ -116,7 +117,8 @@ func newRound(m Moment) *round {
 		sshLoaded:      sync.OnceValue(checkSSHLoaded),
 		sshPolicy:      sync.OnceValue(func() error { return checkSSHKeepsVPNSettings(sshCtx) }),
 		sshOwner:       sync.OnceValue(func() error { return checkSSHOwnerWayIn(sshCtx) }),
-		ufwAdded:       sync.OnceValues(func() (string, error) { return askAddedRules() }),
+		nftRuleset:     sync.OnceValues(readNFTRuleset),
+		firewallUnits:  sync.OnceValues(readFirewallUnits),
 		journalStorage: sync.OnceValue(CheckJournalStorage),
 		journalOnDisk:  sync.OnceValue(CheckJournalOnDisk),
 		flag:           sync.OnceValues(system.ReadRebootFlag),
@@ -171,11 +173,11 @@ var facts = []fact{
 			return r.sshOwner()
 		}},
 	{"firewall.answers", "only SSH answers from outside the machine", PromiseOnlySSH, AtEnd | AtWatch,
-		"A program answers on a port the firewall lets in.",
-		func(r *round) error { return checkOnlySSHAnswers(r.sshObs, r.ufwAdded) }},
+		"The firewall does not block incoming traffic as vpn set it.",
+		func(r *round) error { return checkOnlySSHAnswers(r.sshObs, r.nftRuleset) }},
 	{"firewall.rules", "the firewall's rules are as the install set them", PromiseOnlySSH, AtEnd | AtWatch,
 		"The firewall's rules are not as the install set them.",
-		func(*round) error { return CheckFirewallRules() }},
+		func(r *round) error { return checkFirewallRules(r.nftRuleset, r.firewallUnits) }},
 	{"ipv6.disabled", "IPv6 is turned off", PromiseOnlySSH, AtEnd | AtWatch,
 		"IPv6 is turned on.",
 		func(*round) error { return CheckIPv6Disabled() }},

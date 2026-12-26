@@ -40,6 +40,12 @@ var hostSteps = map[string]hostStepSpec{
 		},
 		run: host.MigrateFail2banNormalMode,
 	},
+	"ufw-to-nftables": {
+		id:    "ufw-to-nftables",
+		title: "Switch firewall from UFW to nftables",
+		check: host.CheckUFWToNFTablesMigration,
+		run:   host.MigrateUFWToNFTables,
+	},
 }
 
 func hostStepKey(id string) string { return "host-step:" + id }

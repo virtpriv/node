@@ -104,7 +104,7 @@ Updates** alongside vpn releases. See [Updating Your Node](updating.md).
   `p2p-bind-ip=127.0.0.1`, `hide-my-port=1`, `no-zmq=1`,
   `disable-dns-checkpoints=1`, and `check-updates=disabled`. On a home
   connection, your ISP sees Tor traffic, not Monero.
-- **No open firewall ports:** UFW remains SSH-only. Neither clearnet P2P nor
+- **No open firewall ports:** the nftables firewall remains SSH-only. Neither clearnet P2P nor
   RPC is exposed to the internet, and no `--anonymous-inbound` P2P hidden
   service is published.
 - **Debian's Tor configuration stays untouched:** the hidden service is
