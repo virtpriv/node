@@ -52,12 +52,13 @@ Debian's own `passwd` prompts, and Debian's password rules apply.
 
 ## The dashboard
 
-The TUI has a sidebar with two sections, **System** and **Add-On**, and a dark
-and light theme toggle. System holds the services and their logs, accounts and
-SSH keys, settings and [updates](updating.md). Add-On holds optional services
-such as the [Monero node](monero.md).
+The TUI has a sidebar with two sections, **System** and **Monero**, and a dark
+and light theme toggle, and supports both keyboard and mouse navigation.
+**System** holds the services and their logs, accounts and SSH keys, settings
+and [updates](updating.md). **Monero** installs and monitors the optional
+[Monero node](monero.md).
 
-Detail views open in tabs. Press Ctrl+C to quit to the `vpn` shell.
+Detail views open in the top tab bar. Press Ctrl+C to quit to the `vpn` shell.
 
 ## Services
 
@@ -116,7 +117,7 @@ settings file, SSH password login is on afterwards, as after the install,
 because the changed file no longer says what you chose. Turn it off again if
 you had it off.
 
-The red lines and a stopped service put a red dot before System in the
+The red lines and a stopped service put a red dot next to System in the
 sidebar. A restart that waits for the night stands under the version. After
 Update Packages, "No updates for N days" stays until the next nightly update
 succeeds.

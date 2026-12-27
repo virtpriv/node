@@ -66,9 +66,6 @@ anything but its own log, `/var/log/vpn.log`, and a lock file under `/run` that
 a restart clears. At home, use a machine dedicated to the Node. See [Release
 Verification](verifying.md) to install.
 
-The CPU and memory sizes are the ones the Bitcoin and Lightning node needed.
-What the base needs has not been measured yet.
-
 When the kernel supports it, the installer also adds compressed swap in
 memory (zram, from Debian's systemd-zram-generator package). When memory
 runs short, the kernel compresses memory that is not in use instead of
