@@ -6,7 +6,7 @@ Debian 13, set up by one installer.
 
 ## Project status
 
-The `v0.8.0` release line is a hardened Debian 13 and Tor base with an optional
+Virtual Private Node is a hardened Debian 13 and Tor base with an optional
 Monero node add-on. See [Release Verification](docs/verifying.md) to install.
 
 The earlier Bitcoin and Lightning node of this project ended at the tag
@@ -24,16 +24,14 @@ called rlvpn. None of those releases are maintained. If you run one,
 - **NTP clock sync:** an accurate clock, which Tor and HTTPS need
 - **Compressed swap:** when memory runs short, unused memory is compressed and kept in memory (zram, when the kernel supports it). Swap on disk that your provider set up stays in use, see [Hosting Your Node](docs/hosting.md#requirements)
 - **The `vpn` account and its TUI:** the account you log in with, and a screen for the node's services, Debian's updates, SSH keys, restarts, new releases of vpn and optional add-ons
-- **Optional add-on — Monero node:** install a pruned, Tor-only Monero mainnet node (`monerod`) from the TUI's **Add-On** section and connect phone or laptop wallets over Tor. Requires 150 GiB free on `/var/lib`. See [Monero Node Add-On Guide](docs/monero.md)
+- **Optional add-on — Monero node:** install a pruned, Tor-only Monero mainnet node (`monerod`) from the TUI's **Monero** section and connect phone or laptop wallets over Tor. Requires 150 GiB free on `/var/lib`. See [Monero Node Add-On Guide](docs/monero.md)
 
 ### Requirements
 
 - A fresh Debian 13 amd64 machine set aside for the node, whose software
   comes only from Debian
 - 2 (v)CPU, 4+ GB RAM. Storage depends on the add-ons you install (for
-  example, the Monero add-on requires 150 GiB free on `/var/lib`). The
-  CPU and memory sizes are the ones the Bitcoin and Lightning node needed;
-  what the base needs has not been measured yet.
+  example, the Monero add-on requires 150 GiB free on `/var/lib`).
 - The installer refuses a machine with less than 3.4 GB of memory. It
   refuses before it changes anything but its own log, `/var/log/vpn.log`,
   and a lock file under `/run` that a restart clears.

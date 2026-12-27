@@ -22,9 +22,8 @@ transactions over Tor.
 ## Step 1. Install Monero on Your Node
 
 1. SSH into your Node as `vpn`.
-2. Open the **Add-On** section in the sidebar.
-3. Select **Monero** and press Enter.
-4. Review the summary and select **Proceed**.
+2. Open the **Monero** section in the sidebar.
+3. Review the summary and select **Install Monero**.
 
 The node downloads `monero-linux-x64-v0.18.5.5.tar.bz2` through Tor and checks
 it against the SHA-256 hash pinned in this release of vpn. You can leave the
@@ -37,15 +36,15 @@ To bring the archive yourself instead of downloading through Tor:
    [getmonero.org](https://www.getmonero.org/downloads/) and verify it against
    the GPG-signed `hashes.txt` (or run `go run ./cmd/pincheck` in this
    repository).
-2. Copy the file into `/home/vpn/releases/` on your Node before pressing
-   **Proceed**.
+2. Copy the file into `/home/vpn/releases/` on your Node before selecting
+   **Install Monero**.
 3. The node uses your file only if it matches the pinned SHA-256 hash. A file
    that does not match stops the installation before anything changes on the
    machine. Once Monero is enabled, the TUI removes the used archive.
 
 ## Step 2. Wait for Blockchain Sync
 
-Open **Add-On → Monero** to watch sync progress, block height, peer counts,
+Open **Monero** to watch sync progress, block height, peer counts,
 and database size.
 
 Because all `monerod` traffic goes through Tor, initial sync takes longer than
@@ -55,7 +54,7 @@ progress at any time in the TUI.
 
 ## Step 3. Connect Your Phone or Laptop Wallet
 
-Once Monero is installed, open **Add-On → Monero → Wallet Connection** to view
+Once Monero is installed, open **Monero → Wallet Connection** to view
 the connection credentials:
 
 - **Tor Onion Host:** your node's 56-character `.onion` address
