@@ -398,3 +398,230 @@ func TestMigrateUFWToNFTablesRetryAfterInterruption(t *testing.T) {
 		t.Fatalf("cleanup incomplete: deletedEmpty=%v legacyPresent=%v", deletedEmpty, legacyPresent)
 	}
 }
+
+func disabledUFWDebian13IPFilterEntries() []map[string]any {
+	ufwChains := []string{
+		"ufw-before-logging-input", "ufw-before-logging-output", "ufw-before-logging-forward",
+		"ufw-before-input", "ufw-before-output", "ufw-before-forward",
+		"ufw-after-input", "ufw-after-output", "ufw-after-forward",
+		"ufw-after-logging-input", "ufw-after-logging-output", "ufw-after-logging-forward",
+		"ufw-reject-input", "ufw-reject-output", "ufw-reject-forward",
+		"ufw-track-input", "ufw-track-output", "ufw-track-forward",
+	}
+	entries := []map[string]any{
+		{"table": map[string]any{"family": "ip", "name": "filter"}},
+	}
+	for _, name := range ufwChains {
+		entries = append(entries, map[string]any{
+			"chain": map[string]any{"family": "ip", "table": "filter", "name": name},
+		})
+	}
+	entries = append(entries,
+		map[string]any{"chain": map[string]any{"family": "ip", "table": "filter", "name": "INPUT", "type": "filter", "hook": "input", "prio": 0, "policy": "accept"}},
+		map[string]any{"chain": map[string]any{"family": "ip", "table": "filter", "name": "OUTPUT", "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}},
+		map[string]any{"chain": map[string]any{"family": "ip", "table": "filter", "name": "FORWARD", "type": "filter", "hook": "forward", "prio": 0, "policy": "accept"}},
+	)
+	for _, pair := range []struct {
+		chain  string
+		suffix string
+	}{
+		{"INPUT", "-input"},
+		{"OUTPUT", "-output"},
+		{"FORWARD", "-forward"},
+	} {
+		for _, prefix := range []string{
+			"ufw-before-logging", "ufw-before", "ufw-after", "ufw-after-logging", "ufw-reject", "ufw-track",
+		} {
+			entries = append(entries, map[string]any{
+				"rule": map[string]any{
+					"family": "ip", "table": "filter", "chain": pair.chain,
+					"expr": []any{
+						map[string]any{"counter": map[string]any{"packets": 42, "bytes": 4200}},
+						map[string]any{"jump": map[string]any{"target": prefix + pair.suffix}},
+					},
+				},
+			})
+		}
+	}
+	return entries
+}
+
+func v080Debian13IP6FilterEntries() []map[string]any {
+	return []map[string]any{
+		{"table": map[string]any{"family": "ip6", "name": "filter"}},
+		{"chain": map[string]any{"family": "ip6", "table": "filter", "name": "INPUT", "type": "filter", "hook": "input", "prio": 0, "policy": "accept"}},
+		{"chain": map[string]any{"family": "ip6", "table": "filter", "name": "FORWARD", "type": "filter", "hook": "forward", "prio": 0, "policy": "accept"}},
+		{"chain": map[string]any{"family": "ip6", "table": "filter", "name": "OUTPUT", "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}},
+		{"rule": map[string]any{
+			"family": "ip6", "table": "filter", "chain": "INPUT",
+			"expr": []any{
+				map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": "lo"}},
+				map[string]any{"counter": map[string]any{"packets": 0, "bytes": 0}},
+				map[string]any{"accept": nil},
+			},
+		}},
+		{"rule": map[string]any{
+			"family": "ip6", "table": "filter", "chain": "OUTPUT",
+			"expr": []any{
+				map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"meta": map[string]any{"key": "oifname"}}, "right": "lo"}},
+				map[string]any{"counter": map[string]any{"packets": 0, "bytes": 0}},
+				map[string]any{"accept": nil},
+			},
+		}},
+	}
+}
+
+func TestIsRemovableLegacyIPTable(t *testing.T) {
+	marshalRS := func(t *testing.T, entries []map[string]any) parsedNFTRuleset {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"nftables": entries})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs, err := parseNFTRuleset(string(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rs
+	}
+
+	t.Run("accepts Debian 13 disabled UFW ip filter residue", func(t *testing.T) {
+		rs := marshalRS(t, disabledUFWDebian13IPFilterEntries())
+		if !isRemovableLegacyIPTable(rs, nftTableKey{"ip", "filter"}) {
+			t.Fatal("expected disabled UFW ip filter table to be removable")
+		}
+	})
+
+	t.Run("accepts Debian 13 v0.8.0 loopback-only ip6 filter residue", func(t *testing.T) {
+		rs := marshalRS(t, v080Debian13IP6FilterEntries())
+		if !isRemovableLegacyIPTable(rs, nftTableKey{"ip6", "filter"}) {
+			t.Fatal("expected loopback-only ip6 filter table to be removable")
+		}
+	})
+
+	t.Run("refuses non-empty ufw chain", func(t *testing.T) {
+		entries := append(disabledUFWDebian13IPFilterEntries(), map[string]any{
+			"rule": map[string]any{
+				"family": "ip", "table": "filter", "chain": "ufw-before-input",
+				"expr": []any{map[string]any{"drop": nil}},
+			},
+		})
+		rs := marshalRS(t, entries)
+		if isRemovableLegacyIPTable(rs, nftTableKey{"ip", "filter"}) {
+			t.Fatal("must refuse ip filter when a ufw-* chain still has rules")
+		}
+	})
+
+	t.Run("refuses custom non-ufw chain", func(t *testing.T) {
+		entries := append(disabledUFWDebian13IPFilterEntries(), map[string]any{
+			"chain": map[string]any{"family": "ip", "table": "filter", "name": "owner-custom"},
+		})
+		rs := marshalRS(t, entries)
+		if isRemovableLegacyIPTable(rs, nftTableKey{"ip", "filter"}) {
+			t.Fatal("must refuse ip filter containing a non-ufw chain")
+		}
+	})
+
+	t.Run("refuses non-accept hook policy", func(t *testing.T) {
+		entries := v080Debian13IP6FilterEntries()
+		entries[1] = map[string]any{"chain": map[string]any{"family": "ip6", "table": "filter", "name": "INPUT", "type": "filter", "hook": "input", "prio": 0, "policy": "drop"}}
+		rs := marshalRS(t, entries)
+		if isRemovableLegacyIPTable(rs, nftTableKey{"ip6", "filter"}) {
+			t.Fatal("must refuse ip6 filter with policy drop")
+		}
+	})
+
+	t.Run("refuses non-loopback accept rule in ip6 filter", func(t *testing.T) {
+		entries := append(v080Debian13IP6FilterEntries(), map[string]any{
+			"rule": map[string]any{
+				"family": "ip6", "table": "filter", "chain": "INPUT",
+				"expr": []any{
+					map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": "eth0"}},
+					map[string]any{"accept": nil},
+				},
+			},
+		})
+		rs := marshalRS(t, entries)
+		if isRemovableLegacyIPTable(rs, nftTableKey{"ip6", "filter"}) {
+			t.Fatal("must refuse ip6 filter with non-loopback accept rule")
+		}
+	})
+
+	t.Run("refuses non-filter ip table with rules", func(t *testing.T) {
+		entries := []map[string]any{
+			{"table": map[string]any{"family": "ip", "name": "nat"}},
+			{"chain": map[string]any{"family": "ip", "table": "nat", "name": "INPUT", "type": "filter", "hook": "input", "prio": 0, "policy": "accept"}},
+			{"rule": map[string]any{
+				"family": "ip", "table": "nat", "chain": "INPUT",
+				"expr": []any{
+					map[string]any{"match": map[string]any{"op": "==", "left": map[string]any{"meta": map[string]any{"key": "iifname"}}, "right": "lo"}},
+					map[string]any{"accept": nil},
+				},
+			}},
+		}
+		rs := marshalRS(t, entries)
+		if isRemovableLegacyIPTable(rs, nftTableKey{"ip", "nat"}) {
+			t.Fatal("must refuse non-filter ip table with rules")
+		}
+	})
+}
+
+func TestMigrateUFWToNFTablesCleansDebian13UFWResidue(t *testing.T) {
+	// Simulates both fresh completion and recovery after ufw --force disable on
+	// Debian 13 left disabled UFW jump stubs in ip filter and loopback-only
+	// rules in ip6 filter while ufw.service is already disabled.
+	deleted := map[string]bool{}
+	currentRS := func() parsedNFTRuleset {
+		var extras []map[string]any
+		if !deleted["ip filter"] {
+			extras = append(extras, disabledUFWDebian13IPFilterEntries()...)
+		}
+		if !deleted["ip6 filter"] {
+			extras = append(extras, v080Debian13IP6FilterEntries()...)
+		}
+		rs, err := parseNFTRuleset(nftJSONFixture(t, []int{22}, true, extras...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rs
+	}
+	d := firewallMigrationDeps{
+		observeSSH: func() (SSHObservation, error) { return SSHObservation{Ports: []int{22}}, nil },
+		hasNFT:     func() bool { return true },
+		hasUFW:     func() bool { return true },
+		fileExists: func(p string) (bool, error) {
+			return p == paths.NFTablesDropIn, nil
+		},
+		readUnits: func() (map[string]firewallUnitInfo, error) {
+			u := healthyFirewallUnits()
+			u["ufw.service"] = firewallUnitInfo{LoadState: "loaded", UnitFileState: "disabled", ActiveState: "inactive"}
+			return u, nil
+		},
+		readRuleset:   func() (parsedNFTRuleset, error) { return currentRS(), nil },
+		askUFWStatus:  func() (string, error) { return "Status: inactive", nil },
+		applyFirewall: func([]int, bool) error { return nil },
+		runRoot: func(args ...string) error {
+			switch strings.Join(args, " ") {
+			case nftBin + " delete table ip filter":
+				deleted["ip filter"] = true
+				return nil
+			case nftBin + " delete table ip6 filter":
+				deleted["ip6 filter"] = true
+				return nil
+			default:
+				return errors.New("unexpected command: " + strings.Join(args, " "))
+			}
+		},
+		readUFWDefault:   func() ([]byte, error) { return []byte("IPV6=yes\n"), nil },
+		writeUFWDefault:  func([]byte) error { t.Fatal("should not rewrite IPV6=yes"); return nil },
+		removeLegacyFile: func() error { return nil },
+		verifyOnlySSH:    func() error { return verifyLiveFirewall(currentRS(), []int{22}, false) },
+		verifyRules:      func() error { return verifyLiveFirewall(currentRS(), []int{22}, true) },
+	}
+	if err := migrateUFWToNFTables(d); err != nil {
+		t.Fatalf("Debian 13 residue cleanup failed: %v", err)
+	}
+	if !deleted["ip filter"] || !deleted["ip6 filter"] {
+		t.Fatalf("expected both residue tables deleted, got: %#v", deleted)
+	}
+}

@@ -121,10 +121,10 @@ Currently implemented host steps:
   `nftables.service` are available, and refuses competing firewalls or custom
   non-vpn rules. It loads `table inet vpn_firewall` and enables
   `nftables.service` before disabling UFW and `ufw.service`, restores
-  `IPV6=yes` in `/etc/default/ufw`, deletes strictly empty leftover `ip`/`ip6`
-  tables, removes `/var/lib/vpn/private/firewall-rules`, and verifies the live
-  ruleset, persisted files, and preservation of fail2ban's `table inet
-  f2b-table`. It is a no-op once already migrated.
+  `IPV6=yes` in `/etc/default/ufw`, deletes empty or disabled-UFW no-op
+  leftover `ip`/`ip6` tables, removes `/var/lib/vpn/private/firewall-rules`,
+  and verifies the live ruleset, persisted files, and preservation of
+  fail2ban's `table inet f2b-table`. It is a no-op once already migrated.
 
 Retire a step from `host_steps.go` once no admitted source release still needs
 it.
