@@ -235,10 +235,11 @@ func (c *ScreenContext) reviewWaiting(p app.PrepareJob, current protocol.Status)
 func (s *NodeUpdateScreen) poll() tea.Cmd {
 	return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return nodeUpdateTick{owner: s} })
 }
+
 func (s *NodeUpdateScreen) HandleMsg(msg tea.Msg) (Screen, tea.Cmd) {
 	switch m := msg.(type) {
 	case nodeUpdateTick:
-		if m.owner == s && s.review == nil {
+		if m.owner == s && s.review == nil && !s.olderThanUpdate() {
 			if s.target == "" && s.notice == "" {
 				// The release check may have answered after this screen opened.
 				s.selectStable()
@@ -285,7 +286,7 @@ func (s *NodeUpdateScreen) HandleMsg(msg tea.Msg) (Screen, tea.Cmd) {
 			}
 			s.focusLead()
 		}
-		if s.review == nil {
+		if s.review == nil && !s.olderThanUpdate() {
 			return s, s.poll()
 		}
 	}

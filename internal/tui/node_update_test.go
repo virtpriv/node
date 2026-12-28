@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/virtpriv/node/internal/api"
 	"github.com/virtpriv/node/internal/app"
 	"github.com/virtpriv/node/internal/theme"
 	"github.com/virtpriv/node/internal/update/protocol"
@@ -726,6 +727,71 @@ func TestMoneroFailureAdviceLeadsToExpectedButtons(t *testing.T) {
 		s.HandleMsg(cmd())
 		if client.resumed != id {
 			t.Fatal("Continue did not resume interrupted Monero start")
+		}
+	})
+}
+
+func TestNodeUpdateStopsPollingOnceOlderThanCompleteUpdate(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	running := protocol.Status{
+		ID: id, Version: "0.9.1", Phase: "committing", Active: true, Running: true,
+		Steps: []string{"Stage release", "Commit update"}, StepNumber: 2,
+	}
+	done := protocol.Status{
+		ID: id, Version: "0.9.1", Phase: "complete",
+		Steps: []string{"Stage release", "Commit update"}, StepNumber: 2,
+	}
+
+	t.Run("older TUI stops polling once update completes", func(t *testing.T) {
+		client := &nodeUpdateClientStub{status: running}
+		s := NewNodeUpdateScreen(&ScreenContext{NodeUpdates: client, Version: "0.9.0"})
+		_, poll := s.HandleMsg(s.Init()())
+		if poll == nil {
+			t.Fatal("active update did not start polling")
+		}
+		client.status = done
+		_, check := s.HandleMsg(nodeUpdateTick{owner: s})
+		_, poll = s.HandleMsg(check())
+		if poll != nil {
+			t.Fatal("completed update for a newer version kept polling")
+		}
+		if s.statusErr != nil {
+			t.Fatalf("unexpected status error: %v", s.statusErr)
+		}
+		if got := s.buttons()[s.button]; got != "Relaunch" {
+			t.Fatalf("focused button = %q, want Relaunch", got)
+		}
+		if _, stray := s.HandleMsg(nodeUpdateTick{owner: s}); stray != nil {
+			t.Fatal("stray tick polled after completed update for a newer version")
+		}
+	})
+
+	t.Run("matching version keeps polling", func(t *testing.T) {
+		client := &nodeUpdateClientStub{status: done}
+		s := NewNodeUpdateScreen(&ScreenContext{NodeUpdates: client, Version: "0.9.1"})
+		_, poll := s.HandleMsg(s.Init()())
+		if poll == nil {
+			t.Fatal("matching version stopped polling")
+		}
+	})
+
+	t.Run("unsupported API error before completion still surfaces immediately", func(t *testing.T) {
+		unsupportedErr := &api.AnswerError{
+			Code:    api.CodeUnsupportedAPI,
+			Message: "VPN was updated. Quit and run vpn to open it again.",
+		}
+		client := &nodeUpdateClientStub{status: running}
+		s := NewNodeUpdateScreen(&ScreenContext{NodeUpdates: client, Version: "0.9.0"})
+		s.HandleMsg(s.Init()())
+
+		client.statusErr = unsupportedErr
+		_, check := s.HandleMsg(nodeUpdateTick{owner: s})
+		_, poll := s.HandleMsg(check())
+		if poll == nil {
+			t.Fatal("unsupported API error stopped polling unexpectedly")
+		}
+		if s.statusErr == nil || !strings.Contains(s.View(100, 40), unsupportedErr.Message) {
+			t.Fatal("genuine CodeUnsupportedAPI mismatch did not surface immediately")
 		}
 	})
 }

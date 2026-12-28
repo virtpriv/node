@@ -17,6 +17,7 @@ import (
 	"github.com/virtpriv/node/internal/api"
 	"github.com/virtpriv/node/internal/host"
 	"github.com/virtpriv/node/internal/jobs"
+	"github.com/virtpriv/node/internal/update/protocol"
 )
 
 // activationListener must refuse to run outside socket activation, and must
@@ -310,4 +311,108 @@ func TestMaxOpenClosesExcessConnections(t *testing.T) {
 	}
 	s.exitAfterUpdate()
 	<-served
+}
+
+// Once a Node Update completes and installs a newer executable, an outgoing
+// vpnd still answers the Node Update status poll with the completed record
+// and then exits, so the TUI transitions straight to Relaunch without a
+// refusal flash.
+func TestPostUpdateNodeUpdateStatusAnswersAndExits(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("kernel peer credentials require Linux")
+	}
+	origInstalled, origStatus := installedVersion, updateStatus
+	t.Cleanup(func() {
+		installedVersion, updateStatus = origInstalled, origStatus
+	})
+	installedVersion = func(string) error {
+		return errors.New("VPN was updated. Quit and run vpn to open it again.")
+	}
+	updateStatus = func() (protocol.Status, error) {
+		return protocol.Status{
+			ID:      strings.Repeat("a", 64),
+			JobID:   "20261228-100000-aaaaaa",
+			Version: "0.9.1",
+			Phase:   "complete",
+		}, nil
+	}
+
+	dir, err := os.MkdirTemp("", "vd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "s")
+	addr, _ := net.ResolveUnixAddr("unix", path)
+	ln, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &server{version: "0.9.0", allowed: map[uint32]bool{uint32(os.Getuid()): true}, menu: menu()}
+	served := make(chan struct{})
+	go func() { s.serve(ln); close(served) }()
+
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+
+	a := ask(t, c, `{"api":2,"verb":"job-status","params":{"kind":"node-update"}}`)
+	if !a.OK {
+		t.Fatalf("post-update node-update status was refused: %+v", a)
+	}
+	var js api.JobStatus
+	if err := json.Unmarshal(a.Result, &js); err != nil {
+		t.Fatalf("decode job status: %v", err)
+	}
+	if !js.Found || js.Job.State != api.JobDone {
+		t.Fatalf("job status = %+v, want found done job", js)
+	}
+	var st protocol.Status
+	if err := json.Unmarshal(js.Job.Result, &st); err != nil {
+		t.Fatalf("decode update status: %v", err)
+	}
+	if st.Phase != "complete" || st.Version != "0.9.1" {
+		t.Fatalf("update status = %+v, want complete 0.9.1", st)
+	}
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("outgoing vpnd did not exit after answering the completed Node Update status")
+	}
+}
+
+// Every request other than a Node Update status poll is still refused by an
+// outgoing vpnd after an update completes, so older rules are never applied.
+func TestPostUpdateOtherRequestsStillRefuseAndExit(t *testing.T) {
+	origInstalled := installedVersion
+	t.Cleanup(func() { installedVersion = origInstalled })
+	installedVersion = func(string) error {
+		return errors.New("VPN was updated. Quit and run vpn to open it again.")
+	}
+
+	for _, line := range []string{
+		`{"api":2,"verb":"job-status","params":{"kind":"prepare-update"}}`,
+		`{"api":2,"verb":"job-status","params":{"id":"20261228-100000-aaaaaa"}}`,
+		`{"api":2,"verb":"job-status","params":{"kind":"node-update","id":"20261228-100000-aaaaaa"}}`,
+		`{"api":2,"verb":"job-status","params":{"kind":"node-update","extra":true}}`,
+		`{"api":2,"verb":"read-accounts"}`,
+		`{"api":2,"verb":"start-job","params":{"kind":"reboot"}}`,
+	} {
+		client, conn := pair(t)
+		s := &server{version: "0.9.0", allowed: map[uint32]bool{uint32(os.Getuid()): true}, menu: menu()}
+		done := make(chan struct{})
+		go func() { s.handle(conn); close(done) }()
+		a := ask(t, client, line)
+		<-done
+		if a.OK || a.Code != api.CodeNothingChanged || !strings.Contains(a.Error, "VPN was updated") {
+			t.Fatalf("%s: answer %+v, want post-update refusal", line, a)
+		}
+		if !s.exitNext.Load() {
+			t.Fatalf("%s: outgoing vpnd did not arm exitAfterUpdate", line)
+		}
+	}
 }

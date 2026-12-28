@@ -64,6 +64,8 @@ func menu() map[string]request {
 var (
 	readLocalAccounts = host.ReadLocalAccounts
 	readLocalAccount  = host.ReadLocalAccount
+	installedVersion  = update.InstalledVersion
+	updateStatus      = update.Status
 	store             = jobs.Default
 	startUnit         = jobs.StartUnit
 )
@@ -179,7 +181,7 @@ func expand(job api.Job) api.Job {
 // nodeUpdateStatus is the Node Update seen as a job. Its result is the
 // update record's status, which Node Updates draws.
 func nodeUpdateStatus(c *call) (any, error) {
-	s, err := update.Status()
+	s, err := updateStatus()
 	if err != nil || s.ID == "" {
 		return api.JobStatus{}, err
 	}
