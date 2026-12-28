@@ -175,7 +175,7 @@ func parseNFTRuleset(raw string) (parsedNFTRuleset, error) {
 
 // isStrictlyEmptyIPTable reports whether key is an ip or ip6 table with zero
 // rules, zero sets/maps/other objects, and every hooked chain set to policy
-// accept. ufw --force disable leaves empty iptables-nft tables in this state.
+// accept.
 func isStrictlyEmptyIPTable(rs parsedNFTRuleset, key nftTableKey) bool {
 	if key.Family != "ip" && key.Family != "ip6" {
 		return false
@@ -194,6 +194,124 @@ func isStrictlyEmptyIPTable(rs parsedNFTRuleset, key nftTableKey) bool {
 		}
 	}
 	return true
+}
+
+// isRemovableLegacyIPTable reports whether key is a harmless leftover ip or ip6
+// table that ufw-to-nftables can safely delete after disabling UFW. It accepts:
+//   - any strictly empty ip/ip6 table with policy accept on all hooked chains,
+//   - a disabled-UFW ip/ip6 filter table whose hooked chains all have policy
+//     accept, zero sets/maps/other objects, only empty ufw-* helper chains, and
+//     only no-op rules (jumps to empty ufw-* chains, or bare loopback accept
+//     rules left in ip6 filter when v0.8.0 set IPV6=no in /etc/default/ufw).
+//
+// Any custom chain, non-empty ufw-* chain, non-accept hook policy, or
+// non-loopback rule returns false so owner-configured rules are never deleted.
+func isRemovableLegacyIPTable(rs parsedNFTRuleset, key nftTableKey) bool {
+	if isStrictlyEmptyIPTable(rs, key) {
+		return true
+	}
+	if (key.Family != "ip" && key.Family != "ip6") || key.Name != "filter" {
+		return false
+	}
+	if !rs.tables[key] || len(rs.extras[key]) > 0 {
+		return false
+	}
+	rulesByChain := rs.rules[key]
+	chainsByName := make(map[string]nftChain, len(rs.chains[key]))
+	for _, c := range rs.chains[key] {
+		if _, dup := chainsByName[c.Name]; dup {
+			return false
+		}
+		chainsByName[c.Name] = c
+		if c.Hook != "" {
+			if c.Policy != "accept" {
+				return false
+			}
+			continue
+		}
+		if !strings.HasPrefix(c.Name, "ufw-") || len(rulesByChain[c.Name]) > 0 {
+			return false
+		}
+	}
+	for chain, rules := range rulesByChain {
+		if _, ok := chainsByName[chain]; !ok {
+			return false
+		}
+		for _, r := range rules {
+			if !isDisabledUFWJumpRule(r, chainsByName, rulesByChain) && !isLegacyLoopbackAcceptRule(r) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isCounterStmt(raw json.RawMessage) bool {
+	k, _, ok := decodeSingleKey(raw)
+	return ok && k == "counter"
+}
+
+func decodeJumpTarget(raw json.RawMessage) (string, bool) {
+	k, v, ok := decodeSingleKey(raw)
+	if !ok || k != "jump" {
+		return "", false
+	}
+	ik, iv, ok := decodeSingleKey(v)
+	if !ok || ik != "target" {
+		return "", false
+	}
+	return decodeJSONString(iv)
+}
+
+func isDisabledUFWJumpRule(r nftRule, chainsByName map[string]nftChain, rulesByChain map[string][]nftRule) bool {
+	c, ok := chainsByName[r.Chain]
+	if !ok || c.Hook == "" {
+		return false
+	}
+	expr := r.Expr
+	if len(expr) == 2 && isCounterStmt(expr[0]) {
+		expr = expr[1:]
+	}
+	if len(expr) != 1 {
+		return false
+	}
+	target, ok := decodeJumpTarget(expr[0])
+	if !ok || !strings.HasPrefix(target, "ufw-") {
+		return false
+	}
+	tc, ok := chainsByName[target]
+	return ok && tc.Hook == "" && len(rulesByChain[target]) == 0
+}
+
+func isLegacyLoopbackAcceptRule(r nftRule) bool {
+	var okMeta bool
+	var matchStmt nftMatchStmt
+	if len(r.Expr) < 2 || len(r.Expr) > 3 {
+		return false
+	}
+	matchStmt, ok := decodeMatchStmt(r.Expr[0])
+	if !ok || matchStmt.Op != "==" {
+		return false
+	}
+	iface, ok := decodeJSONString(matchStmt.Right)
+	if !ok || iface != "lo" {
+		return false
+	}
+	switch r.Chain {
+	case "INPUT":
+		okMeta = isMetaLeft(matchStmt.Left, "iifname") || isMetaLeft(matchStmt.Left, "iif")
+	case "OUTPUT":
+		okMeta = isMetaLeft(matchStmt.Left, "oifname") || isMetaLeft(matchStmt.Left, "oif")
+	default:
+		return false
+	}
+	if !okMeta {
+		return false
+	}
+	if len(r.Expr) == 3 {
+		return isCounterStmt(r.Expr[1]) && isVerdictStmt(r.Expr[2], "accept")
+	}
+	return isVerdictStmt(r.Expr[1], "accept")
 }
 
 // CheckOnlySSHAnswers is the fact "only SSH answers from outside the machine".

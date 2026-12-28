@@ -100,7 +100,7 @@ func CheckUFWToNFTablesMigration() error {
 //     new SSH connections on sshd's observed ports stay open.
 //  2. Disable UFW (`ufw --force disable` and `systemctl disable --now ufw.service`).
 //  3. Restore Debian's IPV6=yes in /etc/default/ufw if v0.8.0 changed it.
-//  4. Delete strictly empty ip/ip6 iptables-nft tables left by UFW disable.
+//  4. Delete empty or disabled-UFW no-op ip/ip6 iptables-nft tables left by UFW disable.
 //  5. Remove v0.8.0's legacy /var/lib/vpn/private/firewall-rules snapshot.
 //  6. Verify firewall.answers, firewall.rules, and fail2ban's table inet f2b-table.
 func MigrateUFWToNFTables() error {
@@ -165,7 +165,7 @@ func checkUFWToNFTablesMigration(d firewallMigrationDeps) error {
 			return fmt.Errorf("unexpected existing nftables table %s without %s", k, paths.NFTablesDropIn)
 		}
 		if k.Family == "ip" || k.Family == "ip6" {
-			if isStrictlyEmptyIPTable(rs, k) || (ufwManaged && k.Name == "filter") {
+			if isRemovableLegacyIPTable(rs, k) || (ufwManaged && k.Name == "filter") {
 				continue
 			}
 			return fmt.Errorf("existing non-empty nftables table %s conflicts with vpn's firewall", k)
@@ -254,15 +254,15 @@ func migrateUFWToNFTables(d firewallMigrationDeps) error {
 		return fmt.Errorf("read %s: %w", paths.UFWDefault, err)
 	}
 
-	// Step 4: Delete strictly empty leftover ip/ip6 iptables-nft tables.
+	// Step 4: Delete empty or disabled-UFW no-op leftover ip/ip6 iptables-nft tables.
 	rs, err = d.readRuleset()
 	if err != nil {
 		return err
 	}
 	for _, k := range rs.tableOrd {
-		if isStrictlyEmptyIPTable(rs, k) {
+		if isRemovableLegacyIPTable(rs, k) {
 			if err := d.runRoot(nftBin, "delete", "table", k.Family, k.Name); err != nil {
-				return fmt.Errorf("delete leftover empty table %s: %w", k, err)
+				return fmt.Errorf("delete leftover table %s: %w", k, err)
 			}
 		}
 	}
