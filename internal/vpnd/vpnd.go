@@ -47,7 +47,6 @@ import (
 	"github.com/virtpriv/node/internal/host"
 	"github.com/virtpriv/node/internal/jobs"
 	"github.com/virtpriv/node/internal/paths"
-	"github.com/virtpriv/node/internal/update"
 )
 
 const (
@@ -117,12 +116,12 @@ func (s *server) serve(ln *net.UnixListener) {
 	s.ln = ln
 	defer s.wg.Wait()
 	for {
-		if s.exitNext.Load() {
-			audit(`{"event":"exit-after-update"}`)
-			return
-		}
 		if err := ln.SetDeadline(time.Now().Add(idleExit)); err != nil {
 			auditErr(`{"event":"error","detail":"arm idle timer: %v"}`, err)
+			return
+		}
+		if s.exitNext.Load() {
+			audit(`{"event":"exit-after-update"}`)
 			return
 		}
 		conn, err := ln.Accept()
@@ -289,10 +288,14 @@ func (s *server) handle(c *net.UnixConn) {
 		return
 	}
 	// A vpnd left in memory after an update must not apply older rules.
-	if err := update.InstalledVersion(s.version); err != nil {
-		answer(c, refusal(api.CodeNothingChanged, err.Error()))
-		s.exitAfterUpdate()
-		return
+	// Node Update status reads are handled by nodeUpdateStatus, which
+	// answers with the completed record and then exits this vpnd.
+	if !isNodeUpdateStatus(req) {
+		if err := installedVersion(s.version); err != nil {
+			s.exitAfterUpdate()
+			answer(c, refusal(api.CodeNothingChanged, err.Error()))
+			return
+		}
 	}
 	start := time.Now()
 	result, err := def.handle(&call{server: s, uid: cred.Uid}, req.Params)
@@ -316,6 +319,20 @@ func (s *server) handle(c *net.UnixConn) {
 	if !def.quiet {
 		audit(`{"event":"outcome","verb":%q,"uid":%d,"outcome":"ok","ms":%d}`, req.Verb, cred.Uid, ms)
 	}
+}
+
+// isNodeUpdateStatus reports whether req is a Node Update status read.
+// That read is allowed past the post-update guard so nodeUpdateStatus can
+// return the completed record and exit this vpnd without flashing a
+// refusal right before the new vpnd takes over.
+func isNodeUpdateStatus(req api.Request) bool {
+	if req.Verb != api.VerbJobStatus {
+		return false
+	}
+	var p api.JobStatusParams
+	dec := json.NewDecoder(bytes.NewReader(req.Params))
+	dec.DisallowUnknownFields()
+	return dec.Decode(&p) == nil && p.Kind == api.KindNodeUpdate && p.ID == ""
 }
 
 func answer(c *net.UnixConn, a *api.Answer) {
