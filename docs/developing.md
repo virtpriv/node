@@ -210,7 +210,7 @@ vpn's own files.
 | /etc/systemd/system/vpn-update.service | The unit a Node Update runs in, written by the first Node Update |
 | /home/vpn/.bash_profile | Opens the TUI at an SSH login |
 | /home/vpn/.ssh/authorized_keys | The SSH keys the owner adds on System, Accounts |
-| /home/vpn/.config/vpn/preferences.json | User-owned TUI preferences (theme), vpn:vpn mode 0600 |
+| /home/vpn/.config/vpn/preferences.json | User-owned TUI preferences (theme and mouse capture), vpn:vpn mode 0600 |
 | /home/vpn/.cache/vpn/latest-version | The newest stable release found, kept for a while so the next look does not ask again |
 | /home/vpn/releases/ | The owner's releases folder, vpn:vpn mode 0700. Its contents are read as untrusted |
 | /var/lib/monero/ and /var/log/monero/ | Pruned Monero blockchain database and daemon logs, `monero:monero` mode 0700 (Monero add-on) |

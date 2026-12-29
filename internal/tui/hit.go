@@ -1,8 +1,11 @@
 package tui
 
 import (
+	"fmt"
 	"image"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -114,18 +117,62 @@ func clearToastCmd(id uint64) tea.Cmd {
 	})
 }
 
-// copyToClipboardCmd copies value to the terminal's system clipboard via OSC 52
-// (which works over SSH) and displays a confirmation toast.
+// maxOSC52RawBytes caps clipboard payloads so the base64-encoded OSC 52
+// sequence stays comfortably under the 100 KB buffer limit enforced by xterm,
+// tmux, and other supporting terminals (72 KiB raw encodes to 98,304 bytes).
+const maxOSC52RawBytes = 72 * 1024
+
+// trimForOSC52 returns value unchanged when it fits inside maxOSC52RawBytes.
+// Larger payloads (such as verbose service logs) are trimmed from the top on a
+// newline boundary so the newest lines fit without being silently dropped.
+func trimForOSC52(value string) (trimmed string, keptLines int, wasTrimmed bool) {
+	if len(value) <= maxOSC52RawBytes {
+		return value, 0, false
+	}
+	start := len(value) - maxOSC52RawBytes
+	tail := value[start:]
+	if value[start-1] != '\n' {
+		if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl+1 < len(tail) {
+			tail = tail[nl+1:]
+		} else {
+			// Single line longer than the limit: align to the next valid UTF-8 rune.
+			for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+				tail = tail[1:]
+			}
+		}
+	}
+	if tail == "" {
+		return "", 0, true
+	}
+	lines := strings.Count(tail, "\n") + 1
+	if strings.HasSuffix(tail, "\n") {
+		lines--
+	}
+	return tail, lines, true
+}
+
+// copyToClipboardCmd sends value to the terminal via OSC 52 (which works over
+// SSH in supporting terminals) and displays an honest toast reflecting that
+// OSC 52 is write-only with no delivery confirmation.
 func copyToClipboardCmd(label, value string) tea.Cmd {
 	if value == "" {
 		return nil
 	}
-	text := "Copied to clipboard"
-	if label != "" {
-		text = "Copied " + label
+	payload, keptLines, trimmed := trimForOSC52(value)
+	if payload == "" {
+		return nil
+	}
+	text := "Sent to clipboard (OSC 52)"
+	switch {
+	case trimmed && keptLines > 1:
+		text = fmt.Sprintf("Sent last %d lines (OSC 52)", keptLines)
+	case trimmed:
+		text = "Sent tail (OSC 52)"
+	case label != "":
+		text = "Sent " + label + " (OSC 52)"
 	}
 	return tea.Batch(
-		tea.SetClipboard(value),
+		tea.SetClipboard(payload),
 		func() tea.Msg { return toastMsg{Text: text} },
 	)
 }

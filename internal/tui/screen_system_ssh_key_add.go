@@ -28,6 +28,12 @@ const (
 const (
 	sshAddZoneButtons = 0
 	sshAddZoneInput   = 2 // distinct from buttons (see decision 92)
+
+	sshAddChipCopyKeygen = 0
+	sshAddChipCopyCat    = 1
+
+	sshKeyGenCmd = "ssh-keygen -t ed25519 -f ~/.ssh/vpn_key -C vpn"
+	sshKeyCatCmd = "cat ~/.ssh/vpn_key.pub"
 )
 
 type SSHKeyAddScreen struct {
@@ -246,6 +252,12 @@ func (s *SSHKeyAddScreen) handleInputKey(
 				s.keyInput.Update(tea.Msg(msg))
 			return s, cmd
 		}
+		switch keyStr {
+		case "1":
+			return s, copyToClipboardCmd("ssh-keygen cmd", sshKeyGenCmd)
+		case "2":
+			return s, copyToClipboardCmd("cat key cmd", sshKeyCatCmd)
+		}
 	}
 	return s, nil
 }
@@ -266,14 +278,24 @@ func (s *SSHKeyAddScreen) submit() (Screen, tea.Cmd) {
 }
 
 func (s *SSHKeyAddScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
-	if hit.Kind != hitButton || s.step != sshAddStepInput {
+	if s.step != sshAddStepInput {
 		return s, nil
 	}
-	if hit.Idx == 0 || hit.Idx == 1 {
-		s.focusZone = sshAddZoneButtons
-		s.keyInput.Blur()
-		s.btnIdx = hit.Idx
-		return s.HandleKey("enter", tea.KeyPressMsg{})
+	switch hit.Kind {
+	case hitCardButton:
+		switch hit.Idx {
+		case sshAddChipCopyKeygen:
+			return s, copyToClipboardCmd("ssh-keygen cmd", sshKeyGenCmd)
+		case sshAddChipCopyCat:
+			return s, copyToClipboardCmd("cat key cmd", sshKeyCatCmd)
+		}
+	case hitButton:
+		if hit.Idx == 0 || hit.Idx == 1 {
+			s.focusZone = sshAddZoneButtons
+			s.keyInput.Blur()
+			s.btnIdx = hit.Idx
+			return s.HandleKey("enter", tea.KeyPressMsg{})
+		}
 	}
 	return s, nil
 }
@@ -283,24 +305,40 @@ func (s *SSHKeyAddScreen) viewInput(w, h int) string {
 	p.screenHeader("Add SSH Key", "Authorize a new SSH public key for vpn login")
 
 	innerW := max(w-4, 20)
-	var guide []string
-	guide = append(guide, wrapCardLines(theme.Dim, "1. On your local machine, generate a key with a passphrase:", innerW)...)
-	guide = append(guide, wrapMonoCardLines("ssh-keygen -t ed25519 -f ~/.ssh/virtual-private-node-key -C vpn", innerW)...)
-	guide = append(guide, "")
-	guide = append(guide, wrapCardLines(theme.Dim, "2. Display your new public key and paste it below:", innerW)...)
-	guide = append(guide, wrapMonoCardLines("cat ~/.ssh/virtual-private-node-key.pub", innerW)...)
-	p.infoCard("Local Machine Commands", "", guide, theme.CardBorder)
+	isFocused := s.ctx.ContentFocused
+	btnFocused := isFocused && s.focusZone == sshAddZoneButtons
+	keygenChipLabel := "Copy"
+	catChipLabel := "Copy"
+	if btnFocused {
+		keygenChipLabel = "1 Copy"
+		catChipLabel = "2 Copy"
+	}
+
+	p.infoCardChip(
+		"1. Generate Key (Local, with passphrase)",
+		theme.ChipNormal.Render(keygenChipLabel),
+		sshAddChipCopyKeygen,
+		wrapMonoCardLines(sshKeyGenCmd, innerW),
+		theme.CardBorder,
+	)
+	if h >= 21 {
+		p.blank()
+	}
+	p.infoCardChip(
+		"2. Show Public Key & Paste Below",
+		theme.ChipNormal.Render(catChipLabel),
+		sshAddChipCopyCat,
+		wrapMonoCardLines(sshKeyCatCmd, innerW),
+		theme.CardBorder,
+	)
 	p.blank()
 
-	isFocused := s.ctx.ContentFocused
 	inputFocused := isFocused &&
 		s.focusZone == sshAddZoneInput
 	p.input("Public Key:", s.keyInput.View(), inputFocused)
 
 	p.appendError(s.addErr)
 
-	btnFocused := isFocused &&
-		s.focusZone == sshAddZoneButtons
 	return p.renderWithBottomButtons(
 		[]string{"Cancel", "Add"}, s.btnIdx,
 		btnFocused, h)
@@ -314,6 +352,7 @@ func (s *SSHKeyAddScreen) inputBindings() []key.Binding {
 		binds = append(binds, buttonNav(s.btnIdx)...)
 		binds = append(binds,
 			kEnter,
+			bind("1/2", "copy cmd", "1", "2"),
 			kShiftTabInput,
 			kBack)
 	} else {

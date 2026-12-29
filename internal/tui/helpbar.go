@@ -30,37 +30,33 @@ func (m Model) currentBindings() []key.Binding {
 	}
 	hasTabs := m.hasDetailTabs()
 
-	// Sidebar focused
-	if m.nav.Focused {
-		return sidebarBindings()
-	}
-
-	// Tab bar focused
-	if m.tabFocused {
-		return tabBarBindings(m.activeTab > 0)
-	}
-
-	// Detail tab content
-	tabs := m.effectiveTabs()
-	if m.activeTab > 0 && m.activeTab < len(tabs) {
-		tab := tabs[m.activeTab]
-
-		if tab.Screen != nil {
+	var binds []key.Binding
+	switch {
+	case m.nav.Focused:
+		binds = sidebarBindings()
+	case m.tabFocused:
+		binds = tabBarBindings(m.activeTab > 0)
+	default:
+		tabs := m.effectiveTabs()
+		if m.activeTab > 0 && m.activeTab < len(tabs) && tabs[m.activeTab].Screen != nil {
 			m.screenCtx.HasTabs = hasTabs
 			m.screenCtx.ContentFocused = m.contentFocused
-			return tab.Screen.HelpBindings()
+			binds = tabs[m.activeTab].Screen.HelpBindings()
+		} else {
+			sec := m.nav.ActiveSection()
+			if sec >= 0 && sec < numSections && m.sectionScreens[sec] != nil {
+				m.screenCtx.HasTabs = hasTabs
+				m.screenCtx.ContentFocused = m.contentFocused
+				binds = m.sectionScreens[sec].HelpBindings()
+			} else {
+				binds = []key.Binding{kQuit}
+			}
 		}
 	}
-
-	// Section home views
-	sec := m.nav.ActiveSection()
-
-	if sec >= 0 && sec < numSections &&
-		m.sectionScreens[sec] != nil {
-		m.screenCtx.HasTabs = hasTabs
-		m.screenCtx.ContentFocused = m.contentFocused
-		return m.sectionScreens[sec].HelpBindings()
-	}
-
-	return []key.Binding{kQuit}
+	// Append global mouse-capture toggle at the end so narrow terminals drop it
+	// before screen-specific bindings and kQuit.
+	out := make([]key.Binding, len(binds), len(binds)+1)
+	copy(out, binds)
+	out = append(out, kMouse)
+	return out
 }

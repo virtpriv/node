@@ -62,6 +62,7 @@ type ScreenContext struct {
 	PromisesAsking bool
 	HasTabs        bool   // Model sets it before calling View/HelpBindings
 	ContentFocused bool   // true when content pane has focus (not tab bar, not sidebar)
+	MouseDisabled  bool   // mirrors prefs.Mouse == false so zero-value contexts default to mouse enabled
 	Version        string // set once at construction
 	LatestVersion  string // updated by latestVersionMsg handler
 	LatestChecked  bool   // the release check has answered, found or not
@@ -167,6 +168,9 @@ type refreshStatusMsg struct{}
 // refreshPromisesMsg tells Model to ask vpnd for the promise facts again.
 type refreshPromisesMsg struct{}
 
+// toggleMouseMsg asks Model to flip TUI mouse capture on or off.
+type toggleMouseMsg struct{}
+
 // ── Message emitters ────────────────────────────────────
 // Screens use these as tea.Cmd values. Each is a
 // func() tea.Msg that returns instantly. The message
@@ -186,6 +190,10 @@ func emitFocusTabBar() tea.Msg {
 
 func emitFocusParent() tea.Msg {
 	return focusParentMsg{}
+}
+
+func emitToggleMouse() tea.Msg {
+	return toggleMouseMsg{}
 }
 
 func (c *ScreenContext) sshAccess() *app.SSHAccess {

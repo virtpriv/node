@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -452,5 +454,275 @@ func TestTopTabBarSettingsAccountsAndSSHAuthCard(t *testing.T) {
 	}
 	if cardChips != 2 || bottomBtns != 2 || rowHits == 0 {
 		t.Fatalf("SSHKeysScreen hit counts got cardChips=%d bottomBtns=%d rowHits=%d, want 2, 2, >0", cardChips, bottomBtns, rowHits)
+	}
+}
+
+func extractToastFromBatch(t *testing.T, cmd tea.Cmd) (string, int) {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("expected non-nil clipboard cmd")
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("expected tea.BatchMsg, got %T", cmd())
+	}
+	var toast string
+	nonToast := 0
+	for _, c := range batch {
+		if c == nil {
+			continue
+		}
+		if tm, ok := c().(toastMsg); ok {
+			toast = tm.Text
+		} else {
+			nonToast++
+		}
+	}
+	return toast, nonToast
+}
+
+func TestCopyToClipboardOSC52AndTrimming(t *testing.T) {
+	if cmd := copyToClipboardCmd("empty", ""); cmd != nil {
+		t.Fatal("empty clipboard copy should return nil")
+	}
+
+	toast, nonToast := extractToastFromBatch(t, copyToClipboardCmd("onion host", "abc.onion"))
+	if nonToast != 1 || toast != "Sent onion host (OSC 52)" {
+		t.Fatalf("short copy got toast=%q nonToast=%d, want %q and 1", toast, nonToast, "Sent onion host (OSC 52)")
+	}
+
+	// Build a multi-line journal larger than maxOSC52RawBytes.
+	var lines []string
+	for i := range 1200 {
+		lines = append(lines, fmt.Sprintf("Dec 28 12:00:%02d node tor[1]: line %04d %s", i%60, i, strings.Repeat("x", 60)))
+	}
+	bigLog := strings.Join(lines, "\n")
+	if len(bigLog) <= maxOSC52RawBytes {
+		t.Fatalf("fixture should exceed %d bytes, got %d", maxOSC52RawBytes, len(bigLog))
+	}
+	trimmed, kept, wasTrimmed := trimForOSC52(bigLog)
+	if !wasTrimmed {
+		t.Fatal("expected large log to be trimmed")
+	}
+	if len(trimmed) > maxOSC52RawBytes {
+		t.Fatalf("trimmed payload exceeds limit: %d > %d", len(trimmed), maxOSC52RawBytes)
+	}
+	if !strings.HasPrefix(trimmed, "Dec 28 ") {
+		t.Fatalf("trimmed payload started mid-line: %q", trimmed[:min(40, len(trimmed))])
+	}
+	if !strings.HasSuffix(trimmed, lines[len(lines)-1]) {
+		t.Fatal("trimmed payload did not preserve newest log line")
+	}
+	if gotLines := strings.Count(trimmed, "\n") + 1; gotLines != kept {
+		t.Fatalf("kept line count mismatch: got %d, want %d", kept, gotLines)
+	}
+
+	toast, nonToast = extractToastFromBatch(t, copyToClipboardCmd("logs", bigLog))
+	wantToast := fmt.Sprintf("Sent last %d lines (OSC 52)", kept)
+	if nonToast != 1 || toast != wantToast {
+		t.Fatalf("trimmed copy got toast=%q nonToast=%d, want %q and 1", toast, nonToast, wantToast)
+	}
+
+	// Oversized single line with multi-byte UTF-8 stays valid UTF-8.
+	giantUTF8 := strings.Repeat("é", maxOSC52RawBytes)
+	trimmedUTF8, keptUTF8, wasTrimmedUTF8 := trimForOSC52(giantUTF8)
+	if !wasTrimmedUTF8 || keptUTF8 != 1 || len(trimmedUTF8) > maxOSC52RawBytes || !utf8.ValidString(trimmedUTF8) {
+		t.Fatalf("oversized UTF-8 line trim invalid: trimmed=%v kept=%d len=%d valid=%v",
+			wasTrimmedUTF8, keptUTF8, len(trimmedUTF8), utf8.ValidString(trimmedUTF8))
+	}
+	toast, _ = extractToastFromBatch(t, copyToClipboardCmd("logs", giantUTF8))
+	if toast != "Sent tail (OSC 52)" {
+		t.Fatalf("single-line trimmed toast got %q, want %q", toast, "Sent tail (OSC 52)")
+	}
+
+	// JournalScreen 'c' shortcut uses the compact "logs" label.
+	ctx := &ScreenContext{ContentFocused: true}
+	js := NewJournalScreen(ctx, "tor@default.service", nil)
+	js.content = "line 1\nline 2"
+	_, jCmd := js.HandleKey("c", tea.KeyPressMsg{Code: 'c'})
+	jToast, _ := extractToastFromBatch(t, jCmd)
+	if jToast != "Sent logs (OSC 52)" {
+		t.Fatalf("journal copy toast got %q, want %q", jToast, "Sent logs (OSC 52)")
+	}
+}
+
+func TestMouseCaptureToggleShortcutAndSettings(t *testing.T) {
+	theme.Init(true)
+	cfg := &config.AppConfig{Schema: config.SystemSchema}
+	prefs := config.DefaultPreferences()
+	m := NewModel(cfg, prefs, &RuntimeState{}, "0.9.1")
+	m.previewMode = true
+	m.width, m.height = 100, 34
+
+	// Enabled by default.
+	v := m.View()
+	if v.MouseMode != tea.MouseModeCellMotion || v.OnMouse == nil {
+		t.Fatalf("expected mouse capture enabled by default, mode=%v onMouse=%v", v.MouseMode, v.OnMouse != nil)
+	}
+	if strings.Contains(ansi.Strip(v.Content), "Mouse off") {
+		t.Fatal("unexpected Mouse off indicator when mouse capture is enabled")
+	}
+
+	// Open SSHKeyAddScreen (which focuses its textinput) and press Ctrl+G.
+	ctx, _ := sshScreenContext(t)
+	ctx.MouseDisabled = m.screenCtx.MouseDisabled
+	add := NewSSHKeyAddScreen(m.screenCtx)
+	statusUpdate(&m, openTabMsg{Kind: tabSSHKeyAdd, Label: "Add Key", Screen: add})
+	toastCmd := statusUpdate(&m, tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+	if toastCmd == nil {
+		t.Fatal("Ctrl+G did not return toast cmd")
+	}
+	if m.prefs.Mouse || !m.screenCtx.MouseDisabled {
+		t.Fatalf("Ctrl+G did not disable mouse capture: prefs.Mouse=%v ctx.MouseDisabled=%v", m.prefs.Mouse, m.screenCtx.MouseDisabled)
+	}
+	if add.keyInput.Value() != "" {
+		t.Fatalf("Ctrl+G leaked into focused textinput: %q", add.keyInput.Value())
+	}
+	statusUpdate(&m, toastCmd())
+
+	// View disables mouse reporting and suppresses OnMouse while off.
+	v = m.View()
+	if v.MouseMode != tea.MouseModeNone || v.OnMouse != nil {
+		t.Fatalf("expected MouseModeNone and nil OnMouse when off, mode=%v onMouse=%v", v.MouseMode, v.OnMouse != nil)
+	}
+	// Initial width==0 loading view also respects mouse preference.
+	zeroModel := m
+	zeroModel.width = 0
+	if zv := zeroModel.View(); zv.MouseMode != tea.MouseModeNone {
+		t.Fatalf("loading view ignored disabled mouse preference: %v", zv.MouseMode)
+	}
+
+	// Clearing the transient toast reveals the subtle top-bar Mouse off pill.
+	statusUpdate(&m, toastClearMsg{ID: m.toastID})
+	topBar := strings.Split(ansi.Strip(m.View().Content), "\n")[1]
+	if !strings.Contains(topBar, "Mouse off") {
+		t.Fatalf("expected top-bar Mouse off indicator after toast cleared, got: %q", topBar)
+	}
+
+	// SettingsScreen renders all 3 cards cleanly even at minimum 74x22 pane size (59x18).
+	settings := &SettingsScreen{ctx: m.screenCtx}
+	statusUpdate(&m, openTabMsg{Kind: tabSettings, Label: "Settings", Screen: settings})
+	compactView := ansi.Strip(settings.View(59, 18))
+	for _, want := range []string{"Accounts", "Test Release", "Mouse Capture", "Disabled", "Enable Mouse"} {
+		if !strings.Contains(compactView, want) {
+			t.Fatalf("compact SettingsScreen missing %q:\n%s", want, compactView)
+		}
+	}
+
+	// Toggle mouse back on via Settings button 2 (keyboard navigation works while mouse is off).
+	statusUpdate(&m, tea.KeyPressMsg{Code: tea.KeyRight}) // 1 = Test release
+	statusUpdate(&m, tea.KeyPressMsg{Code: tea.KeyRight}) // 2 = Enable Mouse
+	toggleCmd := statusUpdate(&m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if toggleCmd == nil {
+		t.Fatal("Enter on Enable Mouse button returned nil cmd")
+	}
+	statusUpdate(&m, toggleCmd())
+	if !m.prefs.Mouse || m.screenCtx.MouseDisabled {
+		t.Fatalf("Settings toggle did not re-enable mouse capture: prefs.Mouse=%v ctx.MouseDisabled=%v", m.prefs.Mouse, m.screenCtx.MouseDisabled)
+	}
+	v = m.View()
+	if v.MouseMode != tea.MouseModeCellMotion || v.OnMouse == nil {
+		t.Fatalf("expected MouseModeCellMotion restored, mode=%v onMouse=%v", v.MouseMode, v.OnMouse != nil)
+	}
+}
+
+func TestSSHKeyCopyChipsAndBranding(t *testing.T) {
+	theme.Init(true)
+	ctx, _ := sshScreenContext(t)
+
+	// 1. SSHKeyAddScreen uses ~/.ssh/vpn_key branding and exposes two clickable Copy chips.
+	add := NewSSHKeyAddScreen(ctx)
+	hits := &hitMap{}
+	ctx.Hits = hits
+	compactAdd := ansi.Strip(add.View(59, 18))
+	ctx.Hits = nil
+	if strings.Contains(compactAdd, "virtual-private-node") {
+		t.Fatalf("stale virtual-private-node branding still rendered:\n%s", compactAdd)
+	}
+	for _, want := range []string{sshKeyGenCmd, sshKeyCatCmd, "Copy", "Public Key:"} {
+		if !strings.Contains(compactAdd, want) {
+			t.Fatalf("compact SSHKeyAddScreen missing %q:\n%s", want, compactAdd)
+		}
+	}
+	var foundKeygenChip, foundCatChip bool
+	for _, h := range hits.regions {
+		if h.Kind == hitCardButton && h.Idx == sshAddChipCopyKeygen {
+			foundKeygenChip = true
+		}
+		if h.Kind == hitCardButton && h.Idx == sshAddChipCopyCat {
+			foundCatChip = true
+		}
+	}
+	if !foundKeygenChip || !foundCatChip {
+		t.Fatalf("expected both command copy chips, keygen=%v cat=%v", foundKeygenChip, foundCatChip)
+	}
+
+	// Clicking a chip while input is focused copies without blurring the input.
+	_, cmd := add.HandleClick(hitRegion{Kind: hitCardButton, Idx: sshAddChipCopyKeygen})
+	toast, _ := extractToastFromBatch(t, cmd)
+	if toast != "Sent ssh-keygen cmd (OSC 52)" || add.focusZone != sshAddZoneInput {
+		t.Fatalf("keygen chip click got toast=%q zone=%d", toast, add.focusZone)
+	}
+	_, cmd = add.HandleClick(hitRegion{Kind: hitCardButton, Idx: sshAddChipCopyCat})
+	toast, _ = extractToastFromBatch(t, cmd)
+	if toast != "Sent cat key cmd (OSC 52)" {
+		t.Fatalf("cat chip click got toast=%q", toast)
+	}
+
+	// Pressing '1' while input is focused types into input, while '1'/'2' on buttons copy.
+	add.HandleKey("1", tea.KeyPressMsg{Code: '1', Text: "1"})
+	if add.keyInput.Value() != "1" {
+		t.Fatalf("expected '1' to type into focused input, got %q", add.keyInput.Value())
+	}
+	add.HandleKey("tab", tea.KeyPressMsg{Code: tea.KeyTab})
+	if btnView := ansi.Strip(add.View(76, 30)); !strings.Contains(btnView, "1 Copy") || !strings.Contains(btnView, "2 Copy") {
+		t.Fatalf("expected numbered copy chips when buttons focused:\n%s", btnView)
+	}
+	_, cmd = add.HandleKey("1", tea.KeyPressMsg{Code: '1'})
+	toast, _ = extractToastFromBatch(t, cmd)
+	if toast != "Sent ssh-keygen cmd (OSC 52)" {
+		t.Fatalf("key '1' on buttons got toast=%q", toast)
+	}
+	_, cmd = add.HandleKey("2", tea.KeyPressMsg{Code: '2'})
+	toast, _ = extractToastFromBatch(t, cmd)
+	if toast != "Sent cat key cmd (OSC 52)" {
+		t.Fatalf("key '2' on buttons got toast=%q", toast)
+	}
+
+	// 2. SSHKeyDetailScreen exposes a clickable c Copy Fingerprint chip and help binding.
+	parsed, err := app.ParseSSHKey(screenKeyA + " laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := NewSSHKeyDetailScreen(ctx, parsed)
+	hits = &hitMap{}
+	ctx.Hits = hits
+	detailView := ansi.Strip(detail.View(76, 30))
+	ctx.Hits = nil
+	if !strings.Contains(detailView, "c Copy Fingerprint") {
+		t.Fatalf("SSHKeyDetailScreen missing clickable Copy Fingerprint chip:\n%s", detailView)
+	}
+	foundFPChip := false
+	for _, h := range hits.regions {
+		if h.Kind == hitCardButton && h.Idx == sshDetailChipCopyFingerprint {
+			foundFPChip = true
+		}
+	}
+	if !foundFPChip {
+		t.Fatal("SSHKeyDetailScreen did not register fingerprint copy chip hit region")
+	}
+	_, cmd = detail.HandleClick(hitRegion{Kind: hitCardButton, Idx: sshDetailChipCopyFingerprint})
+	toast, _ = extractToastFromBatch(t, cmd)
+	if toast != "Sent fingerprint (OSC 52)" {
+		t.Fatalf("fingerprint chip click got toast=%q", toast)
+	}
+	hasCopyBind := false
+	for _, b := range detail.HelpBindings() {
+		if b.Help().Key == "c" {
+			hasCopyBind = true
+		}
+	}
+	if !hasCopyBind {
+		t.Fatal("SSHKeyDetailScreen HelpBindings missing 'c' copy binding")
 	}
 }

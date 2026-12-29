@@ -19,6 +19,7 @@ func bind(helpKey, helpDesc string, keys ...string) key.Binding {
 var (
 	// Navigation
 	kQuit    = bind(theme.KeyCtrlC, "quit", "ctrl+c")
+	kMouse   = bind(theme.KeyCtrlG, "mouse", "ctrl+g")
 	kSidebar = bind(theme.KeyLeft, "sidebar", "left")
 	kEnter   = bind(theme.KeyEnter, "select", "enter")
 	kBack    = bind(theme.KeyBackspace, "back", "backspace")

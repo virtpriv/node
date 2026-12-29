@@ -309,6 +309,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case refreshPromisesMsg:
 		cmd := m.admitPromises()
 		return m, cmd
+	case toggleMouseMsg:
+		return m, m.toggleMouse()
 	case promisesResultMsg:
 		cmd := m.completePromises(msg)
 		return m, cmd
@@ -516,6 +518,10 @@ func (m Model) handleKey(
 			return m, nil
 		}
 		return m, tea.Suspend
+	}
+
+	if key == "ctrl+g" {
+		return m, m.toggleMouse()
 	}
 
 	// 0. Floating modal intercepts all keys except ctrl+c
@@ -744,6 +750,22 @@ func (m *Model) toggleTheme() {
 	for _, tab := range m.tabs {
 		restyleScreenFields(tab.Screen)
 	}
+}
+
+func (m *Model) toggleMouse() tea.Cmd {
+	next := !m.mouseEnabled()
+	if m.prefs != nil {
+		m.prefs.Mouse = next
+		m.savePreferences()
+	}
+	if m.screenCtx != nil {
+		m.screenCtx.MouseDisabled = !next
+	}
+	text := "Mouse on"
+	if !next {
+		text = "Mouse off: select natively"
+	}
+	return func() tea.Msg { return toastMsg{Text: text} }
 }
 
 func (m *Model) replaceActiveScreen(newScreen Screen) {

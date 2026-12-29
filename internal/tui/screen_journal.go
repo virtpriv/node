@@ -180,7 +180,7 @@ func (s *JournalScreen) activateButton(idx int) (Screen, tea.Cmd) {
 		return s, s.refresh()
 	case 1:
 		if s.content != "" {
-			return s, copyToClipboardCmd(s.unit+" logs", s.content)
+			return s, copyToClipboardCmd("logs", s.content)
 		}
 	}
 	return s, nil
@@ -230,7 +230,7 @@ func (s *JournalScreen) HandleKey(k string, _ tea.KeyPressMsg) (Screen, tea.Cmd)
 		return s, s.refresh()
 	case "c":
 		if s.content != "" {
-			return s, copyToClipboardCmd(s.unit+" logs", s.content)
+			return s, copyToClipboardCmd("logs", s.content)
 		}
 		return s, nil
 	case "enter":

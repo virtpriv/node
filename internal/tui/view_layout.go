@@ -94,7 +94,11 @@ func (m Model) View() tea.View {
 		v.BackgroundColor, v.ForegroundColor = theme.ColorBackground, theme.ColorText
 		v.AltScreen = true
 		v.WindowTitle = "Virtual Private Node"
-		v.MouseMode = tea.MouseModeCellMotion
+		if m.mouseEnabled() {
+			v.MouseMode = tea.MouseModeCellMotion
+		} else {
+			v.MouseMode = tea.MouseModeNone
+		}
 		v.ReportFocus = true
 		return v
 	}
@@ -124,41 +128,45 @@ func (m Model) View() tea.View {
 	v.AltScreen = true
 	v.WindowTitle = "Virtual Private Node"
 	v.ReportFocus = true
-	v.MouseMode = tea.MouseModeCellMotion
 	v.ProgressBar = m.activeProgressBar()
-	v.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
-		switch e := msg.(type) {
-		case tea.MouseWheelMsg:
-			mouse := e.Mouse()
-			if !hits.InContent(mouse.X, mouse.Y) {
-				return nil
+	if m.mouseEnabled() {
+		v.MouseMode = tea.MouseModeCellMotion
+		v.OnMouse = func(msg tea.MouseMsg) tea.Cmd {
+			switch e := msg.(type) {
+			case tea.MouseWheelMsg:
+				mouse := e.Mouse()
+				if !hits.InContent(mouse.X, mouse.Y) {
+					return nil
+				}
+				delta := 0
+				switch mouse.Button {
+				case tea.MouseWheelUp:
+					delta = -3
+				case tea.MouseWheelDown:
+					delta = 3
+				default:
+					return nil
+				}
+				return func() tea.Msg {
+					return uiWheelMsg{Delta: delta, X: mouse.X, Y: mouse.Y}
+				}
+			case tea.MouseClickMsg:
+				mouse := e.Mouse()
+				if mouse.Button != tea.MouseLeft {
+					return nil
+				}
+				hit, ok := hits.Hit(mouse.X, mouse.Y)
+				if !ok {
+					return nil
+				}
+				return func() tea.Msg {
+					return uiClickMsg{Hit: hit, X: mouse.X, Y: mouse.Y}
+				}
 			}
-			delta := 0
-			switch mouse.Button {
-			case tea.MouseWheelUp:
-				delta = -3
-			case tea.MouseWheelDown:
-				delta = 3
-			default:
-				return nil
-			}
-			return func() tea.Msg {
-				return uiWheelMsg{Delta: delta, X: mouse.X, Y: mouse.Y}
-			}
-		case tea.MouseClickMsg:
-			mouse := e.Mouse()
-			if mouse.Button != tea.MouseLeft {
-				return nil
-			}
-			hit, ok := hits.Hit(mouse.X, mouse.Y)
-			if !ok {
-				return nil
-			}
-			return func() tea.Msg {
-				return uiClickMsg{Hit: hit, X: mouse.X, Y: mouse.Y}
-			}
+			return nil
 		}
-		return nil
+	} else {
+		v.MouseMode = tea.MouseModeNone
 	}
 	return v
 }
@@ -259,15 +267,18 @@ func (m Model) renderTopTabBar(lay frameLayout, hits *hitMap) string {
 	originY := lay.offsetY + 1
 	maxW := lay.insideW
 
-	toast := ""
-	toastW := 0
+	rightPill := ""
+	rightW := 0
 	if m.toastText != "" {
-		toast = theme.Toast.Render("✓ "+m.toastText) + " "
-		toastW = lipgloss.Width(toast)
+		rightPill = theme.Toast.Render("✓ "+m.toastText) + " "
+		rightW = lipgloss.Width(rightPill)
+	} else if !m.mouseEnabled() {
+		rightPill = theme.ChipNormal.Render("Mouse off · "+theme.KeyCtrlG) + " "
+		rightW = lipgloss.Width(rightPill)
 	}
 	tabAreaW := maxW
-	if toastW > 0 {
-		tabAreaW = max(1, maxW-toastW-1)
+	if rightW > 0 {
+		tabAreaW = max(1, maxW-rightW-1)
 	}
 
 	type tabItem struct {
@@ -366,11 +377,11 @@ func (m Model) renderTopTabBar(lay frameLayout, hits *hitMap) string {
 	}
 
 	leftStr := b.String()
-	if toastW > 0 {
+	if rightW > 0 {
 		leftW := lipgloss.Width(leftStr)
-		if leftW+1+toastW <= maxW {
-			gap := maxW - leftW - toastW
-			return leftStr + strings.Repeat(" ", gap) + toast
+		if leftW+1+rightW <= maxW {
+			gap := maxW - leftW - rightW
+			return leftStr + strings.Repeat(" ", gap) + rightPill
 		}
 	}
 	return clampLine(leftStr, maxW)

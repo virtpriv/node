@@ -76,6 +76,28 @@ func (p *paneBuilder) infoCard(
 	return p
 }
 
+// infoCardChip renders an infoCard whose right-aligned header element is a
+// clickable chip and registers its hit region whenever the card is wide enough
+// for cardHeaderLine to draw it.
+func (p *paneBuilder) infoCardChip(
+	title, chip string, chipIdx int, rows []string, borderStyle lipgloss.Style,
+) *paneBuilder {
+	cardY := p.lineCount()
+	p.infoCard(title, chip, rows, borderStyle)
+	if chip == "" || title == "" {
+		return p
+	}
+	boxW := max(p.w-2, 24)
+	innerW := boxW - 2
+	leftW := lipgloss.Width(" " + theme.CardTitle.Render(title))
+	cw := lipgloss.Width(chip)
+	if innerW-leftW-(cw+1) >= 1 {
+		cx := 2 + innerW - 1 - cw
+		p.ctx.addContentHit(2, hitCardButton, chipIdx, "", cx, cardY+1, cw, 1)
+	}
+	return p
+}
+
 // renderStyledTable renders a Charm Lip Gloss v2 rounded table spanning the
 // content width with wrapping cells, styled headers, row dividers, and row
 // selection. It returns the rendered lines (prefixed with a 1-column left

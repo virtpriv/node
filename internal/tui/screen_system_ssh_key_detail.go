@@ -20,6 +20,8 @@ const (
 	sshKeyDetailStepView sshKeyDetailStep = iota
 	sshKeyDetailStepConfirm
 	sshKeyDetailStepWorking
+
+	sshDetailChipCopyFingerprint = 0
 )
 
 type SSHKeyDetailScreen struct {
@@ -107,8 +109,12 @@ func (s *SSHKeyDetailScreen) View(w, h int) string {
 func (s *SSHKeyDetailScreen) HelpBindings() []key.Binding {
 	switch s.step {
 	case sshKeyDetailStepView:
-		return detailActionBindings(
+		binds := detailActionBindings(
 			"remove", s.viewBtnIdx, s.ctx.HasTabs)
+		if s.keyInfo.Fingerprint != "" {
+			binds = append(binds, bind("c", "copy", "c"))
+		}
+		return binds
 	case sshKeyDetailStepConfirm:
 		return tabButtonBindings(s.ctx.HasTabs)
 	case sshKeyDetailStepWorking:
@@ -163,6 +169,12 @@ func (s *SSHKeyDetailScreen) handleViewKey(
 }
 
 func (s *SSHKeyDetailScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
+	if s.step == sshKeyDetailStepView && hit.Kind == hitCardButton && hit.Idx == sshDetailChipCopyFingerprint {
+		if s.keyInfo.Fingerprint != "" {
+			return s, copyToClipboardCmd("fingerprint", s.keyInfo.Fingerprint)
+		}
+		return s, nil
+	}
 	if hit.Kind != hitButton {
 		return s, nil
 	}
@@ -202,7 +214,11 @@ func (s *SSHKeyDetailScreen) viewDetail(
 	if k.Comment != "" {
 		rows = append(rows, " "+theme.Label.Render("Comment:     ")+theme.Value.Render(theme.PlainText(k.Comment)))
 	}
-	p.infoCard("Key Details", "", rows, theme.CardBorder)
+	fpChip := ""
+	if k.Fingerprint != "" {
+		fpChip = theme.ChipNormal.Render("c Copy Fingerprint")
+	}
+	p.infoCardChip("Key Details", fpChip, sshDetailChipCopyFingerprint, rows, theme.CardBorder)
 
 	p.appendError(s.removeErr)
 

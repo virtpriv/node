@@ -5,7 +5,6 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
 	"github.com/virtpriv/node/internal/monero"
 	"github.com/virtpriv/node/internal/theme"
@@ -204,13 +203,7 @@ func (s *MoneroWalletScreen) View(w, h int) string {
 			host = host[end:]
 		}
 	}
-	onionCardY := p.lineCount()
-	p.infoCard("Tor Onion Host", onionRight, onionRows, theme.CardBorder)
-	if onionRight != "" {
-		cw := lipgloss.Width(onionRight)
-		cx := 2 + innerW - 1 - cw
-		p.ctx.addContentHit(2, hitCardButton, walletChipCopyOnion, "", cx, onionCardY+1, cw, 1)
-	}
+	p.infoCardChip("Tor Onion Host", onionRight, walletChipCopyOnion, onionRows, theme.CardBorder)
 	p.blank()
 
 	passVal := "••••••••"
@@ -233,13 +226,7 @@ func (s *MoneroWalletScreen) View(w, h int) string {
 	if s.info.PassErr != nil || s.info.Password == "" {
 		credRows = append(credRows, "", " "+theme.Warning.Render("Staged RPC password unavailable. Check: journalctl -t vpnd"))
 	}
-	credCardY := p.lineCount()
-	p.infoCard("RPC Credentials", passRight, credRows, theme.CardBorder)
-	if passRight != "" {
-		cw := lipgloss.Width(passRight)
-		cx := 2 + innerW - 1 - cw
-		p.ctx.addContentHit(2, hitCardButton, walletChipCopyPassword, "", cx, credCardY+1, cw, 1)
-	}
+	p.infoCardChip("RPC Credentials", passRight, walletChipCopyPassword, credRows, theme.CardBorder)
 	p.blank()
 
 	p.dimWrap("In Cake, Feather, or Monero GUI, enable Tor routing, enter the onion host, " +

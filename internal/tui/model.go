@@ -130,6 +130,9 @@ func NewModel(
 	if cfg == nil {
 		cfg = config.Default()
 	}
+	if prefs == nil {
+		prefs = config.DefaultPreferences()
+	}
 	theme.Init(prefs.Theme != "light")
 	m := Model{
 		prefs: prefs, state: state,
@@ -137,16 +140,27 @@ func NewModel(
 		nav:             NewNavSidebar(),
 	}
 	m.screenCtx = &ScreenContext{
-		Cfg:         cfg,
-		NodeUpdates: app.NewNodeUpdates(),
-		State:       state,
-		Version:     version,
+		Cfg:           cfg,
+		NodeUpdates:   app.NewNodeUpdates(),
+		State:         state,
+		MouseDisabled: !prefs.Mouse,
+		Version:       version,
 	}
 	m.sectionScreens[secSystem] =
 		NewSystemHomeScreen(m.screenCtx)
 	m.sectionScreens[secMonero] =
 		NewMoneroHomeScreen(m.screenCtx)
 	return m
+}
+
+func (m Model) mouseEnabled() bool {
+	if m.prefs != nil {
+		return m.prefs.Mouse
+	}
+	if m.screenCtx != nil {
+		return !m.screenCtx.MouseDisabled
+	}
+	return true
 }
 
 func (m Model) savePreferences() {

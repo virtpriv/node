@@ -59,6 +59,11 @@ and [updates](updating.md). **Monero** installs and monitors the optional
 [Monero node](monero.md).
 
 Detail views open in the top tab bar. Press Ctrl+C to quit to the `vpn` shell.
+Press Ctrl+G (or use **System → Settings**) to toggle mouse capture off when
+you want native terminal drag-to-select and right-click paste without holding
+Shift, and press Ctrl+G again to turn clicks and scrolling back on. Copy
+actions send text to your terminal using OSC 52, which works over SSH in
+supporting terminals and trims very long logs to the newest lines that fit.
 
 ## Services
 

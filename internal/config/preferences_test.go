@@ -12,10 +12,11 @@ func TestPreferencesStore(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "vpn")
 	store := &PreferencesStore{Dir: dir, Path: filepath.Join(dir, "preferences.json")}
 	prefs, err := store.Load()
-	if err != nil || prefs.Theme != "dark" {
+	if err != nil || prefs.Theme != "dark" || !prefs.Mouse {
 		t.Fatalf("missing preferences: %+v, %v", prefs, err)
 	}
 	prefs.Theme = "light"
+	prefs.Mouse = false
 	if err := store.Save(prefs); err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +30,17 @@ func TestPreferencesStore(t *testing.T) {
 		}
 	}
 	loaded, err := store.Load()
-	if err != nil || loaded.Theme != "light" {
+	if err != nil || loaded.Theme != "light" || loaded.Mouse {
 		t.Fatalf("loaded preferences: %+v, %v", loaded, err)
+	}
+
+	// Schema-1 files written before "mouse" existed default to mouse enabled.
+	if err := os.WriteFile(store.Path, []byte(`{"schema":1,"theme":"light"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := store.Load()
+	if err != nil || legacy.Theme != "light" || !legacy.Mouse {
+		t.Fatalf("legacy preferences: %+v, %v", legacy, err)
 	}
 }
 
@@ -64,6 +74,8 @@ func TestPreferencesStrictAndSymlinkSafe(t *testing.T) {
 		`{"schema":1,"schema":1,"theme":"dark"}`,
 		`{"schema":1}`,
 		`{"schema":1,"theme":null}`,
+		`{"schema":1,"theme":"dark","mouse":null}`,
+		`{"schema":1,"theme":"dark","mouse":"off"}`,
 	}
 	for _, input := range cases {
 		if err := os.WriteFile(store.Path, []byte(input), 0o600); err != nil {

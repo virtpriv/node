@@ -20,7 +20,7 @@ import (
 // other update). Node Updates stays under Updates, its own home.
 type SettingsScreen struct {
 	ctx    *ScreenContext
-	button int // 0=Accounts, 1=Test release (or 0=Cancel, 1=Review in form)
+	button int // 0=Accounts, 1=Test release, 2=Mouse (or 0=Cancel, 1=Review in form)
 	// release is the Test release form's field, nil while the form is closed.
 	release *textinput.Model
 	// checking is set while the node prepares the review.
@@ -30,8 +30,10 @@ type SettingsScreen struct {
 }
 
 const (
-	settingsAccountsButton    = "Accounts"
-	settingsTestReleaseButton = "Test release"
+	settingsAccountsButton     = "Accounts"
+	settingsTestReleaseButton  = "Test release"
+	settingsDisableMouseButton = "Disable Mouse"
+	settingsEnableMouseButton  = "Enable Mouse"
 )
 
 // settingsReviewMsg carries the node's answer for a test release back to its
@@ -179,6 +181,8 @@ func (s *SettingsScreen) activateButton(idx int) (Screen, tea.Cmd) {
 		return s, openAccountsCmd(s.ctx)
 	case 1:
 		return s, s.openReleaseForm()
+	case 2:
+		return s, emitToggleMouse
 	}
 	return s, nil
 }
@@ -187,7 +191,7 @@ func (s *SettingsScreen) HandleKey(k string, msg tea.KeyPressMsg) (Screen, tea.C
 	if s.release != nil {
 		return s.handleFormKey(k, msg)
 	}
-	s.button = min(max(s.button, 0), 1)
+	s.button = min(max(s.button, 0), 2)
 	switch k {
 	case "ctrl+c":
 		return s, tea.Quit
@@ -200,7 +204,7 @@ func (s *SettingsScreen) HandleKey(k string, msg tea.KeyPressMsg) (Screen, tea.C
 		}
 		return s, emitFocusSidebar
 	case "right", "tab":
-		if s.button < 1 {
+		if s.button < 2 {
 			s.button++
 		}
 		return s, nil
@@ -301,7 +305,7 @@ func (s *SettingsScreen) HandleClick(hit hitRegion) (Screen, tea.Cmd) {
 		return s, nil
 	}
 	if s.release == nil {
-		if hit.Idx == 0 || hit.Idx == 1 {
+		if hit.Idx >= 0 && hit.Idx <= 2 {
 			s.button = hit.Idx
 			return s.activateButton(hit.Idx)
 		}
@@ -344,24 +348,45 @@ func (s *SettingsScreen) View(w, h int) string {
 		return p.renderWithBottomButtons([]string{"Cancel", "Review"}, s.button,
 			s.ctx.ContentFocused && !s.release.Focused(), h)
 	}
-	p.screenHeader("Settings", "Accounts, SSH access, and release testing")
+	p.screenHeader("Settings", "Accounts, release testing, and terminal preferences")
 	innerW := max(w-4, 20)
+	spaced := h >= 22
 	p.infoCard(
 		"Accounts",
 		"",
-		wrapCardLines(theme.Dim, "Manage local accounts, SSH authorized keys, and login authentication for vpn.", innerW),
+		wrapCardLines(theme.Dim, "Local accounts, SSH keys, and vpn login auth.", innerW),
 		theme.CardBorder,
 	)
-	p.blank()
+	if spaced {
+		p.blank()
+	}
 	p.infoCard(
 		"Test Release",
 		"",
-		wrapCardLines(theme.Dim, "Review and install a specific release candidate or version tag after verifying its manifest.", innerW),
+		wrapCardLines(theme.Dim, "Review and install a specific release tag.", innerW),
+		theme.CardBorder,
+	)
+	if spaced {
+		p.blank()
+	}
+	mouseOn := s.ctx == nil || !s.ctx.MouseDisabled
+	mouseBadge := theme.BadgeSuccess.Render("● Enabled")
+	mouseBtn := settingsDisableMouseButton
+	mouseDesc := "Turn off for native select/paste (Ctrl+G anytime)."
+	if !mouseOn {
+		mouseBadge = theme.BadgeWarn.Render("● Disabled")
+		mouseBtn = settingsEnableMouseButton
+		mouseDesc = "Native select/paste active (Ctrl+G turns back on)."
+	}
+	p.infoCard(
+		"Mouse Capture",
+		mouseBadge,
+		wrapCardLines(theme.Dim, mouseDesc, innerW),
 		theme.CardBorder,
 	)
 	return p.renderWithBottomButtons(
-		[]string{settingsAccountsButton, settingsTestReleaseButton},
-		min(max(s.button, 0), 1),
+		[]string{settingsAccountsButton, settingsTestReleaseButton, mouseBtn},
+		min(max(s.button, 0), 2),
 		s.ctx.ContentFocused,
 		h,
 	)

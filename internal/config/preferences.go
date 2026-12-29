@@ -13,6 +13,7 @@ const PreferencesSchema = 1
 type Preferences struct {
 	Schema int    `json:"schema"`
 	Theme  string `json:"theme"`
+	Mouse  bool   `json:"mouse"`
 }
 
 type PreferencesStore struct {
@@ -21,7 +22,7 @@ type PreferencesStore struct {
 }
 
 func DefaultPreferences() *Preferences {
-	return &Preferences{Schema: PreferencesSchema, Theme: "dark"}
+	return &Preferences{Schema: PreferencesSchema, Theme: "dark", Mouse: true}
 }
 
 func DefaultPreferencesStore() (*PreferencesStore, error) {
@@ -43,7 +44,14 @@ func (p *Preferences) Validate() error {
 	return nil
 }
 
-var preferenceFields = map[string]bool{"schema": true, "theme": true}
+// preferenceFields lists the keys this release knows in preferences.json.
+// "mouse" is optional on read so existing schema-1 files written before the
+// mouse toggle existed load cleanly with mouse capture enabled.
+var preferenceFields = map[string]bool{
+	"schema": true,
+	"theme":  true,
+	"mouse":  false,
+}
 
 func (s *PreferencesStore) Load() (*Preferences, error) {
 	info, err := os.Lstat(s.Path)
@@ -79,7 +87,7 @@ func (s *PreferencesStore) Load() (*Preferences, error) {
 	if _, err := decodeObject(data, preferenceFields, false); err != nil {
 		return nil, fmt.Errorf("preferences: %w", err)
 	}
-	var prefs Preferences
+	prefs := *DefaultPreferences()
 	if err := json.Unmarshal(data, &prefs); err != nil {
 		return nil, fmt.Errorf("preferences: %w", err)
 	}

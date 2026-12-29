@@ -12,6 +12,7 @@ import (
 const (
 	KeyEnter     = "↩"
 	KeyCtrlC     = "⌃C"
+	KeyCtrlG     = "⌃G"
 	KeyTab       = "⇥"
 	KeyShiftTab  = "⇧⇥"
 	KeyBackspace = "⌫"
